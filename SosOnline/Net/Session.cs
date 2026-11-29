@@ -2768,8 +2768,10 @@ internal sealed partial class Session
         double timeBase = r.ReadDouble();
         var dlc = ReadDlc(r);
         bool ownTurns = r.ReadBoolean();
+        var teamTiming = (TeamTiming.Modes)r.ReadByte();
         if (Phase == Phase.Running) return;
         BattleTurns.SetRule(ownTurns);
+        TeamTiming.SetRule(teamTiming);
         _awaitingMirrorReload = false;
         Plugin.Log.LogInfo($"[dropin] joining at f{at}, reload slot {saveSlot}, spawn {spawn}");
         BeginLockstep(seed, delay, occupied, at, playerIndex, double.NaN, () => { DlcGate.Apply(dlc, at); ReloadInPlace(at, saveSlot, spawn, timeBase); });

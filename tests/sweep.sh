@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Every loopback test, one after another (about 50 minutes), for a check before a release.
+# Every loopback test, one after another (about an hour), for a check before a release.
 # Usage: tests/sweep.sh [output folder]   (default: BepInEx/SosOnline/sweep in the game folder)
 # Writes <test>.txt (the script's output, how long it took, any errors in the logs) and each instance's log per test,
 # and progress.txt. Close the game first: the tests start their own instances. Builds must not run meanwhile.
@@ -65,6 +65,7 @@ run battle-live bash tests/battle-live.sh
 run dropin-catchup bash tests/dropin.sh
 run dropin-reload env HOSTFLAGS=--sosonline-nocatchup JOINFLAGS=--sosonline-nocatchup bash tests/dropin.sh
 run reconnect bash tests/reconnect.sh
+run rules-sync bash tests/rules-sync.sh
 run dropin-door env DOOR=2400 HOSTFLAGS="--sosonline-nocatchup --sosonline-joinmode=auto" JOINFLAGS=--sosonline-nocatchup bash tests/dropin.sh
 run dropin-loadatjoin env HOSTFLAGS="--sosonline-nocatchup --sosonline-loadatjoin" JOINFLAGS=--sosonline-nocatchup bash tests/dropin.sh
 run dropin-owngame env JOINFLAGS=--sosonline-play=0 bash tests/dropin.sh

@@ -129,11 +129,18 @@ internal static class Settings
     {
         get
         {
+            if (_testTeamTiming is { } changed) return changed;
             if (TestHarness.TryArg("teamtiming", out var t) && Enum.TryParse<Lockstep.TeamTiming.Modes>(t, true, out var tm)) return tm;
             return Enum.TryParse<Lockstep.TeamTiming.Modes>(_teamTiming?.Value, true, out var m) ? m : Lockstep.TeamTiming.Modes.Original;
         }
-        set { if (_teamTiming != null) _teamTiming.Value = value.ToString(); }
+        set
+        {
+            // Test instances share the player's config file: a change there stays in this run.
+            if (SessionLogs.IsTestRun) _testTeamTiming = value;
+            else if (_teamTiming != null) _teamTiming.Value = value.ToString();
+        }
     }
+    private static Lockstep.TeamTiming.Modes? _testTeamTiming;
 
     public enum StatusBars { Off, On, Advanced }
 

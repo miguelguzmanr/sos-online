@@ -53,6 +53,7 @@ namespace SosOnline;
 ///   --sosonline-fakedevice=KIND   this PC reports KIND as its device on Assign Players (keyboard, xbox, playstation, ps5, switch, joycon, …)
 ///   --sosonline-botall            the bot presses for every party member's hits and blocks, not only its player's (Team Timing tests)
 ///   --sosonline-teamtiming=MODE   the host's Team Timing: original, hitsonly or none
+///   --sosonline-teamtimingat=F:MODE  the host changes Team Timing to MODE on frame F, as from its pause screen
 ///   --sosonline-joinmode=M        the host's Join Mode: ask, auto or catchup (test runs default to catchup)
 ///   --sosonline-pauseopen=F,...   open this PC's own pause screen on frame F and log its entries
 ///   --sosonline-titlebarshot      title screen: the Online page; once another player is in the session, the player
@@ -1014,6 +1015,16 @@ internal static class TestHarness
                         act(v);
                     }
                 }
+        // --sosonline-teamtimingat=F:MODE: the host changes Team Timing on frame F, as from its pause screen.
+        if (Args.TryGetValue("teamtimingat", out var tt))
+        {
+            var parts = tt.Split(':');
+            if (parts.Length == 2 && int.TryParse(parts[0], out int tf) && tf == frame && Enum.TryParse<Lockstep.TeamTiming.Modes>(parts[1], true, out var tm))
+            {
+                Plugin.Log.LogInfo($"[test] f{frame} teamtimingat {tm}");
+                Session.Instance.SetTeamTiming(tm);
+            }
+        }
         if (At("assigntest", frame))
         {
             var pm = UnityEngine.Object.FindObjectsOfType<PauseMenu>().FirstOrDefault();

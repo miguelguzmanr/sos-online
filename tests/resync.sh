@@ -2,12 +2,12 @@
 # Automatic re-sync (Stage 1): host and guest start together; at DIVERGE the guest's party HP drops by 1 on its PC only.
 # The guest's state check finds it, it leaves on a frame the host picks and rejoins: by replaying the area log when
 # the host has one (even mid-battle), else with a reload in place once the game allows saving.
-# Compares the guest with the host after the re-sync.
+# Compares the guest with the host after the re-sync. HOSTFLAGS goes to the host only, EXTRA to both.
 cd "$(dirname "$0")/.."
 . tests/game-dir.sh; O="$GAME/BepInEx/SosOnline"
 S="$(cygpath -m "$PWD/tests/scripts")"
 COMMON="--sosonline-delay=3 --sosonline-quit=${QUIT:-3600} $EXTRA"
-tests/session.sh 27100 "--sosonline-dropinanywhere --sosonline-start=0 --sosonline-guests=1 --sosonline-seed=777 --sosonline-script=$S/host-walk.txt $COMMON" \
+tests/session.sh 27100 "--sosonline-dropinanywhere --sosonline-start=0 --sosonline-guests=1 --sosonline-seed=777 --sosonline-script=$S/host-walk.txt $COMMON $HOSTFLAGS" \
   "--sosonline-script=$S/guest-join-walk.txt --sosonline-hpdiverge=${DIVERGE:-1500} $COMMON" 4
 sleep 10; while tasklist | grep -qi SeaOfStars; do sleep 3; done
 for p in 27100 27101; do echo "--- $p"; grep -h -E "\[resync\]|hpdiverge|mismatch|\[dropin\] .*(join at|joining at)|\[catchup\] (merging|start|.*replay diverged)|stopped at frame" "$O/log-$p.txt" | cut -c1-170; done

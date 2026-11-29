@@ -307,7 +307,8 @@ pwsh -File tools\publish-release.ps1
 | `tests/save-sync.sh` | A manual save (`SAVER=host` or `guest`) over a lagged link; both PCs must open and close the question on the same frames. |
 | `tests/resync.sh` | A forced divergence (`DIVERGE`): the guest rejoins by replay (or a reload); compares it with the host afterwards. `EXTRA=--sosonline-hpdivergeagain` makes the replay diverge too (the reload fallback). |
 | `tests/reconnect.sh` | A guest's network drops for 8 s (`DROP=F:S`) mid-session; it reconnects by itself and rejoins (`MODE`, default `auto`). Compares it with the host after the rejoin. |
-| `tests/sweep.sh` | Every test above that checks the session, one after another (about 50 minutes), plus leaving, ending, Assign Players, camping and the title-screen menus: the check before a release. Results and logs per test in `BepInEx/SosOnline/sweep`. |
+| `tests/rules-sync.sh` | The host's settings reach every PC however it joins: from the title screen, catching up, a reload in place (joiner and guests already in), two joiners at one area entry, a reconnect, a rejoin by replay. Each case runs one of the scripts above with the host on non-default Battle Turns and Team Timing (`TURNS`, `TEAM`), Team Timing changed mid-co-op on frame `CHANGE` (to `TEAM2`). Every snapshot carries a `rules` field, so a PC whose settings differ reports it as out of sync; pass: every PC's rules match the host's on every frame. `tests/rules-sync.sh reload` runs one case. |
+| `tests/sweep.sh` | Every test above that checks the session, one after another (about an hour), plus leaving, ending, Assign Players, camping and the title-screen menus: the check before a release. Results and logs per test in `BepInEx/SosOnline/sweep`. |
 | `tests/yeet.sh` | A level loaded during play: from `SAVE` (an autosave next to the Evermist Island golems) both PCs start the golem's throw at `YEET`; prints the additive barrier's steps and compares the snapshots. `DIVERGE=F` makes the guest rejoin by replay across it. |
 | `tests/spike-b.sh` | Records a run, replays it from the area entry autosave, compares every frame. |
 
@@ -335,6 +336,7 @@ Session flags:
 | `--sosonline-guardtest` | Logs where the test-run save guard sends a few paths (real folder, sandbox, mirrors); writes nothing. |
 | `--sosonline-nodlc` | This instance acts as a PC without any DLC, in and out of sessions. |
 | `--sosonline-name=TEXT` | A test player name; escapes like `\n` and `\u0020` for characters a command line can't carry. |
+| `--sosonline-teamtimingat=F:MODE` | The host changes **Team Timing** on frame F, as from its pause screen (`original`, `hitsonly`, `none`). |
 | `--sosonline-ownturns=0\|1` | Overrides the host's **Battle Turns** setting (1: Custom, 0: Original). |
 | `--sosonline-joinmode=ask\|auto\|off\|catchup` | The host's **Rejoin** setting (test runs default to `catchup`, the replay first). |
 | `--sosonline-door=F,…` | Every PC loads its current area again on frame F: a synced door, so a waiting friend joins (pass it to every instance in the session). |
@@ -383,7 +385,7 @@ Close the game first; builds deploy into the game folder, and a build during a t
 
 | Command | Use |
 |---|---|
-| `bash tests/sweep.sh` | Everything, about 50 minutes; results in `BepInEx/SosOnline/sweep` |
+| `bash tests/sweep.sh` | Everything, about an hour; results in `BepInEx/SosOnline/sweep` |
 | `ENCOUNTER=650 QUIT=5000 bash tests/battle-turns.sh --sosonline-start=0a` | Battle from the newest autosave over a lagged link. Pass: `guest mismatches 0`, identical turn lines. Run 3–4 times. Add `--sosonline-nolockfix` to reproduce the old Bosslug split |
 | `QUIT=1500 bash tests/save-sync.sh --sosonline-saveat=600` | P1 saves; `SAVER=guest ... --sosonline-saveby=1` for P2 |
 | `DIVERGE=1600 QUIT=9500 EXTRA="--sosonline-encounter=1500 --sosonline-bot --sosonline-lag=20 --sosonline-jitter=25" bash tests/resync.sh` | Forced re-sync mid-battle (rejoin by replay); add `--sosonline-hpdivergeagain` to `EXTRA` for the reload fallback |
