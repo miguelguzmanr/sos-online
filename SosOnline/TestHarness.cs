@@ -50,6 +50,7 @@ namespace SosOnline;
 ///   --sosonline-guardtest         log where the test-run save guard sends a few paths (writes nothing)
 ///   --sosonline-nodlc             act as a PC without any DLC (in and out of sessions)
 ///   --sosonline-botblock=N        the bot blocks N frames after this PC sees the block window open
+///   --sosonline-timingmeter       shows the timing meter whatever the setting says (its [timingmeter] lines are always logged)
 ///   --sosonline-fakedevice=KIND   this PC reports KIND as its device on Assign Players (keyboard, xbox, playstation, ps5, switch, joycon, …)
 ///   --sosonline-botall            the bot presses for every party member's hits and blocks, not only its player's (Team Timing tests)
 ///   --sosonline-teamtiming=MODE   the host's Team Timing: original, hitsonly or none
@@ -385,6 +386,9 @@ internal static class TestHarness
     private static bool _sawLockstep;
     private static int _quitAtUnityFrame = -1;
     private static bool _netDropped;
+    private static IntPtr _turnActor;
+    private static int _turnSince;
+    private static bool _turnSkipped;
     private static int _runsEnded;
     private static bool _runEndCounted;
 
@@ -1088,6 +1092,50 @@ internal static class TestHarness
             }
             catch (Exception e) { Plugin.Log.LogWarning($"[test] one hit: {e.Message}"); }
         }
+        // --sosonline-infinitemp: in battles every party member's MP stays at 99 (skills never run out).
+        // --sosonline-playerturns: in battles every party member always holds the game's free turn
+        // (PlayerCombatActor.GiveFreeTurn), so the party keeps acting. Pass both to every instance.
+        // --sosonline-infinitehp: in battles every party member's HP is put back to full every frame.
+        // --sosonline-enemyturns: every party turn is skipped 30 frames after it starts
+        // (EncounterController.SkipCurrentPlayerTurn), so the enemies keep attacking: block practice.
+        bool infiniteMp = Args.ContainsKey("infinitemp"), playerTurns = Args.ContainsKey("playerturns");
+        bool infiniteHp = Args.ContainsKey("infinitehp"), enemyTurns = Args.ContainsKey("enemyturns");
+        if (infiniteMp || playerTurns || infiniteHp || enemyTurns)
+        {
+            try
+            {
+                var cm = GameBridge.Combat;
+                var encounter = cm != null && cm.IsAnEncounterRunning() ? cm.CurrentEncounter : null;
+                var actors = encounter?.AllActors;
+                if (enemyTurns && encounter != null)
+                {
+                    var ctrl = encounter.controller;
+                    var turn = ctrl?.CurrentTurnMainActor;
+                    var turnPtr = turn != null ? turn.Pointer : IntPtr.Zero;
+                    if (turnPtr != _turnActor) { _turnActor = turnPtr; _turnSince = frame; _turnSkipped = false; }
+                    if (!_turnSkipped && turn?.TryCast<PlayerCombatActor>() != null && frame - _turnSince >= 30)
+                    {
+                        _turnSkipped = true;
+                        ctrl.SkipCurrentPlayerTurn();
+                        Plugin.Log.LogInfo($"[test] f{frame} {turn.name}'s turn skipped");
+                    }
+                }
+                for (int i = 0; actors != null && i < actors.Count; i++)
+                {
+                    var player = actors[i]?.TryCast<PlayerCombatActor>();
+                    if (player == null) continue;
+                    if (infiniteMp && player.GetCurrentMP() < 99) player.SetCurrentMP(99);
+                    var target = infiniteHp ? player.CombatTarget : null;
+                    if (target != null && target.GetCurrentHP() > 0 && target.GetCurrentHP() < target.GetMaxHP()) target.SetCurrentHP(target.GetMaxHP());
+                    if (playerTurns && !player.HasFreeTurn)
+                    {
+                        player.GiveFreeTurn();
+                        Plugin.Log.LogInfo($"[test] f{frame} {player.name} gets a free turn");
+                    }
+                }
+            }
+            catch (Exception e) { Plugin.Log.LogWarning($"[test] battle practice: {e.Message}"); }
+        }
         // Once per start: a rejoined run counts frames from 0 again.
         if (Args.TryGetValue("netdrop", out var nd) && nd.Split(':') is [var ndf, var nds] && int.TryParse(ndf, out int ndFrame) && ndFrame == frame && !_netDropped)
         {
@@ -1146,7 +1194,7 @@ internal static class TestHarness
             ScreenCapture.CaptureScreenshot(Path.Combine(OutDir, $"shot-{InstanceId}-{frame:D6}.png"));
         if (frame == _quitFrame)
         {
-            Plugin.Log.LogInfo($"[timing] stats: deferred attacks {TimingCompensation.DeferredAttacks}, attack regrades {TimingCompensation.AttackRegrades}, block checks {TimingCompensation.BlockChecks}, upgrades {TimingCompensation.BlockUpgrades}, downgrades {TimingCompensation.BlockDowngrades}, look-ahead wait {Session.Instance.Engine.LookaheadWaitMs:F0} ms");
+            Plugin.Log.LogInfo($"[timing] stats: deferred attacks {TimingCompensation.DeferredAttacks}, attack regrades {TimingCompensation.AttackRegrades}, block checks {TimingCompensation.BlockChecks}, upgrades {TimingCompensation.BlockUpgrades}, downgrades {TimingCompensation.BlockDowngrades}, kept the game's success {TimingCompensation.KeptByGame}, look-ahead wait {Session.Instance.Engine.LookaheadWaitMs:F0} ms");
             Plugin.Log.LogInfo($"[sync] snapshot capture: {StateSnapshot.CaptureCount} taken, avg {StateSnapshot.CaptureMsTotal / Math.Max(1, StateSnapshot.CaptureCount):F2} ms, max {StateSnapshot.CaptureMsMax:F2} ms");
             RngProbe.LogSummary();
             Plugin.Log.LogInfo($"[test] quitting at frame {frame}");

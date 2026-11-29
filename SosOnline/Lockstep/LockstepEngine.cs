@@ -193,6 +193,13 @@ internal sealed class LockstepEngine
         return _frames[frame][channel] ?? InputSnapshot.Empty;
     }
 
+    /// <summary>Input of an applied frame still in history, or null; never waits (for display code).</summary>
+    public InputSnapshot PeekApplied(int frame, int channel)
+    {
+        if (!Running || frame > AppliedFrame || !_frames.TryGetValue(frame, out var ch)) return null;
+        return ch[channel];
+    }
+
     /// <summary>Total time spent waiting for look-ahead input (diagnostics).</summary>
     public float LookaheadWaitMs { get; private set; }
 

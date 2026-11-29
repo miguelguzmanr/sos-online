@@ -43,6 +43,7 @@ public sealed class Plugin : BasePlugin
             if (TestHarness.TryArg("tracecalls", out var traceClasses)) Diagnostics.InstallCallTrace(harmony, traceClasses);
             if (TestHarness.TryArg("dashprobe", out _)) Diagnostics.InstallDashProbe(harmony);
             TimingCompensation.Install(harmony);
+            SosOnline.UI.TimingMeterMoves.Install(harmony);
             DeterministicRandom.Install(harmony);
             if (TestHarness.TryArg("rngprobe", out _)) RngProbe.Install(harmony);
             CombatTrace.Install(harmony);
@@ -68,7 +69,7 @@ public sealed class Plugin : BasePlugin
 /// <summary>The player's settings (BepInEx/config/sosonline.coop.cfg).</summary>
 internal static class Settings
 {
-    private static BepInEx.Configuration.ConfigEntry<bool> _openOnStart, _ownTurns, _advancedStatus;
+    private static BepInEx.Configuration.ConfigEntry<bool> _openOnStart, _ownTurns, _advancedStatus, _timingMeter;
     private static BepInEx.Configuration.ConfigEntry<string> _rejoin, _statusBar, _teamTiming;
 
     public static void Bind(BepInEx.Configuration.ConfigFile config)
@@ -91,6 +92,15 @@ internal static class Settings
         // Before 2026-11-27 the detailed line was a separate on/off setting.
         _advancedStatus = config.Bind("Display", "AdvancedStatusBar", false, "Replaced by StatusBar.");
         if (_advancedStatus.Value) { _statusBar.Value = nameof(StatusBars.Advanced); _advancedStatus.Value = false; }
+        _timingMeter = config.Bind("Display", "TimingMeter", false,
+            "After every timed hit and block, show how early or late each player pressed (this PC only).");
+    }
+
+    /// <summary>This PC: the timing meter after every timed hit and block (<see cref="UI.TimingMeter"/>).</summary>
+    public static bool TimingMeter
+    {
+        get => TestHarness.TryArg("timingmeter", out _) || (_timingMeter?.Value ?? false);
+        set { if (_timingMeter != null) _timingMeter.Value = value; }
     }
 
     /// <summary>Host setting: "Your character, your turn" in battles (fixed for a session when it starts).</summary>
@@ -192,6 +202,7 @@ public sealed class OnlineBehaviour : MonoBehaviour
             Toast.Update();
             SessionLogs.Update();
             Overlay.Update();
+            SosOnline.UI.TimingMeter.Update();
             SosOnline.UI.GameUi.UpdateAreas();
             PlayerBar.Update();
             NativeMenus.Update();

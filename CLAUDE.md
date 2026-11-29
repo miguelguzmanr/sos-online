@@ -73,7 +73,7 @@ tools/new-signing-key.ps1   create the release signing key (once)
 | Mechanic | Decision point | How it is judged |
 |---|---|---|
 | **Timed attack** | `TimedAttackHandler.GetResult` at impact (asynchronous) | The call is deferred by D frames, and the game's after-hit window is stretched by D so late-arriving presses still count. The verdict is replaced with a grade from origin times using the game's own rules. Before impact: the latest press within `beforeWindow`. After impact: the first press within `afterWindow` of the impact. The game's frame quantization is reproduced (a press read in the frame that times out still counts). |
-| **Timed block** | `PlayerCombatActor.GetBlockResult` at the enemy hit (synchronous) | Look ahead D frames for the player's presses. Success if the latest press made at or before the hit still had its block up (block duration), with the same frame rule. A press used retroactively is consumed so the block animation doesn't replay late. |
+| **Timed block** | `PlayerCombatActor.GetBlockResult` at the enemy hit (synchronous) | Look ahead D frames for the presses of every player whose press counts (everyone on Original Team Timing, the character's player on Hits Only and None). Success if the latest press made at or before the hit still had its block up (block duration), with the same frame rule. A press used retroactively is consumed so the block doesn't replay late, and the game's own block (`TimedBlockHandler.DoBlock`, pose and flash) is played on the hit frame instead (`--sosonline-noblockpose` leaves it out). |
 | **Time-to-event QTEs** | `TimeQTEHandler` | Windows are evaluated as of D frames ago. *Not exercised yet: no such QTE in the test battle.* |
 
 **Verified** with timing bots that press relative to what they see on screen (`tests/ab-run.sh`):
@@ -85,7 +85,8 @@ tools/new-signing-key.ps1   create the release signing key (once)
 **Trade-offs:**
 - A timed hit resolves up to D frames later than in local play: the damage number appears about 0.1 s later at D = 8.
 - A missed one waits that much longer before the game moves on.
-- Visual feedback follows the game's own check, so in rare edge cases the success sparkle can disagree with the graded result for one hit. The damage always follows the graded result.
+- **The game's success is never taken away.** The game judges each press when it arrives (D frames late) and shows its flash, checkmark and block pose then. A hit or block the game counted stays counted, even when the press was too early as made: a press counts if it was in time when made or when it arrived. Taking it away showed a checkmark and then the hurt animation (findings §24). The cost: online, presses up to D frames too early also count, so timing is a little more forgiving than offline.
+- Visual feedback otherwise follows the game's own check, so the success sparkle can still be missing for a hit the mod upgraded. The damage always follows the graded result.
 
 ### Team Timing
 
@@ -93,6 +94,18 @@ Host setting **Team Timing** (`Lockstep/TeamTiming.cs`; `--sosonline-teamtiming=
 - Moves are recognised at `EncounterController.DoCombatMove`. Other players' Interact reads as not pressed inside a limited attack or block (`TeamTiming.Hides`, asked by `InputOverride`), and their entries in the game's `TeamQTEResult` become "no press" (`TimingCompensation.Limit`).
 - The game's timed-hit panel (right side) hides the row of a player whose press didn't count, so it doesn't read as a miss; it comes back with their next hit (`PanelRowPostfix`, display only).
 - The host can change it during co-op; it applies from the next battle (`Msg.TeamTiming`, scheduled, in the area log).
+
+### Timing meter
+
+**Mod Settings** → **Timing Meter** (also the pause screen's Options; `Settings.TimingMeter`, `TimingMeter` in `sosonline.coop.cfg`, default Off; `--sosonline-timingmeter` turns it on for a test run). This PC only, display only (`UI/TimingMeter.cs`).
+- After every timed hit and block, a panel on the right shows how early or late each player pressed, in ms, against the hit as they saw it. Its bar runs from 30 frames before the hit to 30 after: the window as a band, the hit as a white line, one mark per press in the player's colour. Rows: *50 ms early*, *On time*, *Missed: 200 ms early*, *Didn't count: …* (Team Timing). Online it also says *Blocked in time. No block pose shown.* (a look-ahead block whose press was consumed), *Waited N ms for the others* (over 30 ms of stall around the hit) and the input delay.
+- Online, presses come from the applied frames' synced input (origin = applied frame − delay, `LockstepEngine.PeekApplied`, which never waits); a consumed block press is handed over by `TimingCompensation`. Solo, from `Player.GetButtonDown("Interact")` per game player each frame in battle, in `Time.frameCount`.
+- Grades come from the result the game gets (after the mod's grading and Team Timing). Windows in frames: a hit `floor(before·60)` before and `floor(after·60)+1` after, a block `floor(duration·60)+1` before.
+- Every timed input is logged once its late presses are in (20 frames after the window): `[timingmeter] hit f1234 window=-7..+13 delay=8 wait=12ms poseskipped=0 P1=-3:success P2=+15:miss`. Online always; solo for blocks always and for hits while the meter is on (the hit's result is wrapped only then).
+- **Moonerang and Sunball** (`UI/TimingMeterMoves.cs`) time themselves outside the timed-hit and block calls, so the meter reads their own decisions. No window band: only the moment and the presses.
+  - Moonerang: each catch (`MoonrangSpecialMove.OnProjectileReachedPlayer`); caught means `DeflectProjectile` ran inside it. The first two catches (`hitCount` below `freeHits`) need no press and are shown only when they end the move. Measured at 1 frame of delay: presses 2 to 17 frames before the catch counted; 18 and more before, and 0 to 10 after, missed.
+  - Sunball: the release (Interact up) against the frame the ball reached full size (level 1 at `SpawnSunball`, a level every 42 frames by `SunballProjectile.SetLevel`, up to `sunballMaxLevel` 4). The verdict is the state's `playerQTEResult` at `ThrowSunball`: SuccessPerfect for releases 5 to 14 frames after full size, FailDidNoPress before it and 35 or more after. Held on, the game throws it 63 frames after full size: *Held too long*.
+  - Neither is compensated for input delay online yet.
 
 ### Drop-in / drop-out
 
@@ -345,6 +358,11 @@ Session flags:
 | `--sosonline-pauseopen=F,…` | Opens this PC's own pause screen on frame F, as Start would, and logs its entries. With `--sosonline-pausechoose`, e.g. `2700` and `2720:Let_Robin_In`. |
 | `--sosonline-turncmd=F:1\|2,…` | The host takes over (1) or passes (2) the current battle turn on frame F. |
 | `--sosonline-removeat=F:SLOT` | The host removes that slot's player on frame F. |
+| `--sosonline-infinitemp` | In battles every party member's MP stays at 99. |
+| `--sosonline-playerturns` | In battles every party member always holds the game's free turn, so enemies never act (pass both to every instance). |
+| `--sosonline-infinitehp` | In battles every party member's HP is put back to full every frame. |
+| `--sosonline-enemyturns` | In battles every party turn is skipped 30 frames after it starts, so enemies keep attacking: block practice (pass both to every instance). |
+| `--sosonline-noblockpose` | A block counted from a press still in flight shows no block pose (the behaviour before findings §24). |
 | `--sosonline-spritedump=F,…` | Logs every loaded sprite's name, texture and size (once per name) on those frames. |
 | `--sosonline-background` | Runs behind your work: muted, this PC's keyboard, mouse and pads ignored. `tests/launch.sh` passes it unless `VISIBLE=1`. |
 

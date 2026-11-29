@@ -126,6 +126,7 @@ The host's **Online** → **Host Settings** → **Rejoin** decides how friends j
 - **Battles:** each player takes the turns of their own character, and a notice on the right says whose turn it is. The host can switch back to the game's own random turns in **Online** → **Host Settings** → **Battle Turns** → **Original**.
 - **Timed hits and blocks:** anyone can time them, as in the game. With **Host Settings** → **Team Timing** → **Hits Only** each player blocks for their own character; with **None** each player also times their own turns' hits. The host can change it during co-op (pause → **Host Settings**); it applies from the next battle.
 - The players and their connection show in the top-left corner. **Status Bar** (pause → **Options**, or **Online** → **Mod Settings**) hides it during play (**Off**) or adds a detailed line (**Advanced**).
+- **Timing Meter** (same places, off by default) shows after every timed hit and block how early or late each player pressed, to help you learn the timing.
 - **Leave Co-op** (pause screen): your character goes back to the party AI and the others keep playing. The host's **End Co-op** ends it for everyone.
 - A friend who joins a save they played before gets their last character in it back, if it's free.
 - If a friend loses the connection, their game reconnects by itself for a minute and rejoins like above.

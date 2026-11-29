@@ -806,6 +806,7 @@ internal static class NativeMenus
         // Here rather than on the main page, which then never reaches the copyright (the pause screen has them too).
         if (s.InSession && !s.IsHost) yield return ("Send Logs to Host", () => s.SendLogsToHost());
         yield return ($"{SettingLabels.StatusBar}: {Settings.StatusBar}", () => { Settings.StatusBar = SettingLabels.NextStatusBar(Settings.StatusBar); ShowPage(OptionsPage, SettingLabels.StatusBar); });
+        yield return ($"{SettingLabels.TimingMeter}: {SettingLabels.OnOff(Settings.TimingMeter)}", () => { Settings.TimingMeter = !Settings.TimingMeter; ShowPage(OptionsPage, SettingLabels.TimingMeter); });
         yield return ("Open Logs Folder", SessionLogs.OpenFolder);
         yield return ("Back", () => ShowPage(MainPage, "Mod Settings"));
     }

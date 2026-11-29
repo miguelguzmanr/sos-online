@@ -282,6 +282,13 @@ internal static class LocalPause
                     Value = () => Settings.StatusBar.ToString(),
                     Change = dir => Settings.StatusBar = SettingLabels.NextStatusBar(Settings.StatusBar, dir),
                 });
+                list.Add(new Entry
+                {
+                    Label = SettingLabels.TimingMeter,
+                    Hint = SettingLabels.Help(SettingLabels.TimingMeter),
+                    Value = () => SettingLabels.OnOff(Settings.TimingMeter),
+                    Change = _ => Settings.TimingMeter = !Settings.TimingMeter,
+                });
                 list.Add(new Entry { Label = "Back", Action = () => GoTo(Page.Main, "Options") });
                 break;
             case Page.HostSettings:

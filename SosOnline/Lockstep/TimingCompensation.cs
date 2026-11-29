@@ -73,16 +73,19 @@ internal static class TimingCompensation
         var allowed = TeamTiming.ForAttack();
         if (!Active)
         {
-            // No delay to make up for, but Team Timing still limits whose presses count.
-            if (allowed == null) return true;
+            // No delay to make up for, but Team Timing still limits whose presses count, and the meter shows the result.
+            if (allowed == null && !Settings.TimingMeter) return true;
             var cb = __1;
+            int impactFrame = UI.TimingMeter.Now;
+            float before = __instance.GetBeforeHitWindowDuration(), after = __instance.GetAfterHitWindowDuration();
             _reentrant = true;
             try
             {
                 Action<TeamQTEResult> limited = result =>
                 {
-                    try { Limit(result, allowed, "attack"); }
+                    try { if (allowed != null) Limit(result, allowed, "attack"); }
                     catch (Exception e) { Plugin.Log.LogError($"[timing] team timing failed: {e}"); }
+                    UI.TimingMeter.Report(UI.TimingMeter.Kind.Hit, impactFrame, before, after, UI.TimingMeter.Grades(result, allowed));
                     cb?.Invoke(result);
                 };
                 __instance.GetResult(__0, limited);
@@ -123,6 +126,7 @@ internal static class TimingCompensation
                         else handler.StopOverrideAfterHitWindowDuration();
                         result = Regrade(result, impact);
                         TeamTiming.NoteLimited(result, impact.Allowed);
+                        UI.TimingMeter.Report(UI.TimingMeter.Kind.Hit, impact.Frame, impact.BeforeWindow, impact.AfterWindow, MeterGrades(result, impact.Allowed));
                     }
                     catch (Exception e) { Plugin.Log.LogError($"[timing] attack grading failed: {e}"); }
                     callback?.Invoke(result);
@@ -179,12 +183,16 @@ internal static class TimingCompensation
 
         bool changed = false;
         var grades = new List<(Player p, EQTEResult v)>();
+        _lastGrades = grades;
         foreach (var p in players)
         {
             var existing = result.GetResultForPlayer(p);
             EQTEResult game = existing != null && existing.owner != null ? existing.result : EQTEResult.FailDidNoPress;
             int channel = InputOverride.ChannelOf(p);
             EQTEResult mine = channel >= 0 && channel < InputOverride.SlotCount ? Grade(channel, impact) : game;
+            // Never take away a hit the game already counted: it showed the success flash (judged on arrival).
+            // A press counts if it was in time when made or when it arrived.
+            if (!IsSuccess(mine) && IsSuccess(game)) { mine = game; KeptByGame++; }
             if (impact.Allowed != null && !impact.Allowed.Contains(Game.GameBridge.SlotOf(p))) mine = EQTEResult.FailDidNoPress;
             grades.Add((p, mine));
             if (mine != game) changed = true;
@@ -217,6 +225,29 @@ internal static class TimingCompensation
     }
 
     public static int AttackRegrades;
+    /// <summary>Hits and blocks the mod would have failed but the game had already counted (kept).</summary>
+    public static int KeptByGame;
+
+    private static bool IsSuccess(EQTEResult r) => r is EQTEResult.SuccessBeforeEvent or EQTEResult.SuccessAfterEvent or EQTEResult.SuccessPerfect;
+
+    /// <summary>The grades Regrade made last (the meter's source: the result's rewritten entries don't read back their player).</summary>
+    private static List<(Player p, EQTEResult v)> _lastGrades;
+
+    private static List<UI.TimingMeter.Grade> MeterGrades(TeamQTEResult result, HashSet<int> allowed)
+    {
+        var grades = UI.TimingMeter.Grades(result, allowed);
+        foreach (var (p, v) in _lastGrades ?? new())
+        {
+            int number = UI.TimingMeter.NumberOf(p);
+            if (number < 0) continue;
+            grades.RemoveAll(g => g.Number == number);
+            int slot = Game.GameBridge.SlotOf(p);
+            grades.Add(new UI.TimingMeter.Grade(number, v.ToString().StartsWith("Success"),
+                allowed == null || allowed.Contains(slot)));
+        }
+        _lastGrades = null;
+        return grades;
+    }
 
     /// <summary>The game's timed-hit rules applied to when the player pressed (measured, see README).</summary>
     private static EQTEResult Grade(int channel, Impact impact)
@@ -257,24 +288,62 @@ internal static class TimingCompensation
     // ---------------------------------------------------------------- timed blocks
 
 
+    /// <summary>--sosonline-noblockpose: a look-ahead block shows no pose, as before (for comparison).</summary>
+    private static readonly bool NoBlockPose = TestHarness.TryArg("noblockpose", out _);
+
+    /// <summary>Starts the game's block (pose and flash) for a block counted from a press still in flight; false
+    /// when it couldn't, so the meter still says no pose was shown.</summary>
+    private static bool PlayBlock(TimedBlockHandler handler, int hit)
+    {
+        if (handler == null) return true;
+        try
+        {
+            handler.DoBlock();
+            Plugin.Log.LogInfo($"[timing] block at f{hit}: block pose played for a press still in flight (blocking={handler.blocking})");
+            return false;
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[timing] block pose: {e.Message}"); return true; }
+    }
+
     private static void BlockResultPostfix(PlayerCombatActor __instance, ref TeamQTEResult __result)
     {
         if (__result == null || !NativeCode.Is<PlayerCombatActor>(__instance)) return;
         HashSet<int> allowed = null;
         try { allowed = TeamTiming.ForBlock(__instance); }
         catch (Exception e) { Plugin.Log.LogError($"[timing] team timing (block) failed: {e}"); }
-        if (!Active) { if (allowed != null) Limit(__result, allowed, "block"); return; }
+        if (!Active)
+        {
+            if (allowed != null) Limit(__result, allowed, "block");
+            try
+            {
+                var h = __instance.timedBlockHandler;
+                UI.TimingMeter.Report(UI.TimingMeter.Kind.Block, UI.TimingMeter.Now, h != null ? h.GetBlockDuration() : 0.133f, 0, UI.TimingMeter.Grades(__result, allowed));
+            }
+            catch (Exception e) { Plugin.Log.LogWarning($"[timing] meter: {e.Message}"); }
+            return;
+        }
+        bool poseSkipped = false;
+        float meterWindow = 0.133f;
+        var meterGrades = new List<(Rewired.Player player, bool success)>();
         try
         {
-            // Team Timing: the blocking character's own player is the one graded (by default the player of the turn).
-            var owner = allowed != null ? Game.GameBridge.CoopPlayer(allowed.First())?.Player ?? __instance.Player : __instance.Player;
-            int channel = InputOverride.ChannelOf(owner);
-            if (channel < 0 || channel >= InputOverride.SlotCount) return;
             if (_interact == -2) _interact = ActionTable.IndexOf("Interact");
             if (_interact < 0) return;
+            // Whose presses count: the game's team block lets every player block (Original); Team Timing may limit
+            // it to the blocking character's player. Each of them is judged from their own presses: judging only one
+            // (the character's player) left the others' presses to the game, which sees them D frames late.
+            var players = new List<Rewired.Player>();
+            for (int slot = 0; slot < InputOverride.SlotCount; slot++)
+            {
+                if (allowed != null ? !allowed.Contains(slot) : !Game.GameBridge.IsPlaying(slot)) continue;
+                var p = Game.GameBridge.CoopPlayer(slot)?.Player;
+                if (p != null && InputOverride.ChannelOf(p) >= 0) players.Add(p);
+            }
+            if (players.Count == 0 && __instance.Player != null && InputOverride.ChannelOf(__instance.Player) >= 0) players.Add(__instance.Player);
 
             var handler = __instance.timedBlockHandler;
             float duration = handler != null ? handler.GetBlockDuration() : 0.133f;
+            meterWindow = duration;
             int hit = Engine.AppliedFrame;
             int delay = Engine.Delay;
             // The hit is processed before the block handler ends an expiring block in the same frame, so a block
@@ -283,35 +352,61 @@ internal static class TimingCompensation
             float tBeforeHit = Engine.TimeAt(hit - 1);
             if (float.IsNaN(tHit) || float.IsNaN(tBeforeHit)) return;
 
-            // Most recent press the player made at or before the hit (as they saw it), looking up to Delay frames ahead.
-            bool success = false;
-            int usedFrame = -1;
-            for (int applied = hit + delay; applied > hit - 90; applied--)
+            var judged = new List<(Rewired.Player player, int channel, bool success, int usedFrame)>();
+            foreach (var player in players)
             {
-                var snap = Engine.Peek(applied, channel);
-                if (snap == null) return; // session broke; leave the game's own verdict
-                if ((snap.Bits[_interact] & ActionBits.ButtonDown) == 0) continue;
-                float tOrigin = Engine.TimeAt(applied - delay);
-                if (float.IsNaN(tOrigin) || tOrigin > tHit) continue; // pressed after the hit
-                success = tBeforeHit - tOrigin <= duration;
-                usedFrame = applied;
-                break;
+                int channel = InputOverride.ChannelOf(player);
+                // Most recent press the player made at or before the hit (as they saw it), looking up to Delay frames ahead.
+                bool success = false;
+                int usedFrame = -1;
+                for (int applied = hit + delay; applied > hit - 90; applied--)
+                {
+                    var snap = Engine.Peek(applied, channel);
+                    if (snap == null) return; // session broke; leave the game's own verdict
+                    if ((snap.Bits[_interact] & ActionBits.ButtonDown) == 0) continue;
+                    float tOrigin = Engine.TimeAt(applied - delay);
+                    if (float.IsNaN(tOrigin) || tOrigin > tHit) continue; // pressed after the hit
+                    success = tBeforeHit - tOrigin <= duration;
+                    usedFrame = applied;
+                    break;
+                }
+                // Never take away a block the game already counted: it showed the flash and the checkmark (judged
+                // on arrival). A press counts if it was in time when made or when it arrived.
+                var said = __result.GetResultForPlayer(player);
+                if (!success && said != null && said.owner != null && said.IsSuccess()) { success = true; usedFrame = -1; KeptByGame++; }
+                judged.Add((player, channel, success, usedFrame));
             }
 
-            var current = __result.GetResultForPlayer(owner);
-            bool gameSaid = current != null && current.owner != null && current.IsSuccess();
-            BlockChecks++;
-            if (success && usedFrame > hit) Engine.Consume(usedFrame, channel, _interact); // don't replay the block late
-            if (success == gameSaid)
+            bool inFlight = false;
+            foreach (var (player, channel, success, usedFrame) in judged)
             {
-                Plugin.Log.LogInfo($"[timing] block at f{hit} by player {owner.id}: {(success ? "success" : "fail")} (press at f{usedFrame})");
-                return;
+                meterGrades.Add((player, success));
+                var current = __result.GetResultForPlayer(player);
+                bool gameSaid = current != null && current.owner != null && current.IsSuccess();
+                BlockChecks++;
+                if (success && usedFrame > hit)
+                {
+                    // Don't replay the block late. The meter no longer sees the press in the input, so it's told here.
+                    Engine.Consume(usedFrame, channel, _interact);
+                    UI.TimingMeter.Press(UI.TimingMeter.NumberOf(player), usedFrame - delay);
+                    inFlight = true;
+                }
+                if (success == gameSaid)
+                {
+                    Plugin.Log.LogInfo($"[timing] block at f{hit} by player {player.id}: {(success ? "success" : "fail")} (press at f{usedFrame})");
+                    continue;
+                }
+                var verdict = success ? EQTEResult.SuccessBeforeEvent : EQTEResult.FailDidNoPress;
+                SetResult(__result, player, verdict);
+                if (success) BlockUpgrades++; else BlockDowngrades++;
+                Plugin.Log.LogInfo($"[timing] block at f{hit} by player {player.id}: game={(gameSaid ? "success" : "fail")} → {verdict} (press at f{usedFrame}, origin f{usedFrame - delay})");
             }
-
-            var verdict = success ? EQTEResult.SuccessBeforeEvent : EQTEResult.FailDidNoPress;
-            SetResult(__result, owner, verdict);
-            if (success) BlockUpgrades++; else BlockDowngrades++;
-            Plugin.Log.LogInfo($"[timing] block at f{hit} by player {owner.id}: game={(gameSaid ? "success" : "fail")} → {verdict} (press at f{usedFrame}, origin f{usedFrame - delay})");
+            // The press hasn't reached the game yet, so the character would take the hit with no block pose.
+            // Play the game's own block now, on the hit frame (every PC decides this the same way); once, and only
+            // when no press already in the game started it.
+            bool blockUp = false;
+            try { blockUp = handler != null && handler.blocking; } catch { }
+            if (inFlight && !blockUp) poseSkipped = NoBlockPose || PlayBlock(handler, hit);
         }
         catch (Exception e)
         {
@@ -321,6 +416,20 @@ internal static class TimingCompensation
         {
             try { if (allowed != null) Limit(__result, allowed, "block"); }
             catch (Exception e) { Plugin.Log.LogError($"[timing] team timing (block) failed: {e}"); }
+            try
+            {
+                // Each judged player gets the grade made here, whatever the result's entries say.
+                var grades = UI.TimingMeter.Grades(__result, allowed);
+                foreach (var (player, success) in meterGrades)
+                {
+                    int number = UI.TimingMeter.NumberOf(player);
+                    if (number <= 0) continue;
+                    grades.RemoveAll(g => g.Number == number);
+                    grades.Add(new UI.TimingMeter.Grade(number, success, allowed == null || allowed.Contains(Game.GameBridge.SlotOf(player))));
+                }
+                UI.TimingMeter.Report(UI.TimingMeter.Kind.Block, Engine.AppliedFrame, meterWindow, 0, grades, poseSkipped);
+            }
+            catch (Exception e) { Plugin.Log.LogWarning($"[timing] meter: {e.Message}"); }
         }
     }
 
