@@ -7,6 +7,7 @@ using SosOnline.Game;
 using SosOnline.Lockstep;
 using SosOnline.Steam;
 using SosOnline.UI;
+using SosOnline.Update;
 using UnityEngine;
 
 namespace SosOnline.Net;
@@ -819,6 +820,7 @@ internal sealed partial class Session
             if (r < 0) { SetError("Couldn't create a Steam lobby"); Reset(); return; }
             LobbyId = lobby;
             SteamApi.SetLobbyData(lobby, "sosonline", Protocol.Version.ToString());
+            SteamApi.SetLobbyData(lobby, "sosonline_version", AutoUpdate.DisplayCurrent);
             SteamApi.SetRichPresence("status", "Hosting co-op");
             // Lets friends use "Join Game" from the Steam friends list.
             SteamApi.SetRichPresence("connect", $"+connect_lobby {lobby}");
@@ -836,7 +838,9 @@ internal sealed partial class Session
             HostId = SteamApi.LobbyOwner(lobby);
             if (SteamApi.GetLobbyData(lobby, "sosonline") != Protocol.Version.ToString())
             {
-                SetError("Your mod version doesn't match the host's");
+                string hostVersion = SteamApi.GetLobbyData(lobby, "sosonline_version");
+                SetError(string.IsNullOrEmpty(hostVersion) ? "Your mod version doesn't match the host's"
+                    : $"You have {AutoUpdate.DisplayCurrent}. The host has {hostVersion}.");
                 SteamApi.LeaveLobby(lobby);
                 Reset();
                 return;
@@ -897,7 +901,7 @@ internal sealed partial class Session
                 if (peer != null) { SendWelcome(peer); return; } // duplicate hello
                 string reason = null;
                 if (proto != Protocol.Version)
-                    reason = $"version mismatch. Restart the game to update.";
+                    reason = $"you have {AutoUpdate.DisplayBuild(modVersion, false)}, {SlotName[0]} has {AutoUpdate.DisplayBuild(SessionLogs.Build, false)}";
                 else if (gameVersion != (Application.version ?? "")) reason = $"different Sea of Stars version.";
                 else if (ActionTable.Ready && actionHash != 0 && actionHash != ActionTable.Hash) reason = "different game setup.";
                 else if (Phase == Phase.AwaitingReady) reason = "the game is starting. Try again in a moment.";
@@ -936,7 +940,7 @@ internal sealed partial class Session
                 {
                     // Not refused (the protocol matched), but a different build is the first suspect if anything breaks.
                     Plugin.Log.LogWarning($"[session] {name} runs mod build {modVersion}, this PC {SessionLogs.Build}");
-                    Toast.Show($"{name} has a different version ({modVersion})");
+                    Toast.Show($"{name} has {AutoUpdate.DisplayBuild(modVersion)}. You have {AutoUpdate.DisplayCurrent}.");
                 }
                 break;
             }

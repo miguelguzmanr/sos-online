@@ -28,7 +28,7 @@ dotnet build "$root\SosOnline\SosOnline.csproj" -c Release -p:GameDir="$GameDir"
 if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 
 $dllPath = "$root\SosOnline\bin\Release\SosOnline.dll"
-$version = (Get-Item $dllPath).VersionInfo.ProductVersion   # 0.1.<count>+<commit>[-modified]
+$version = (Get-Item $dllPath).VersionInfo.ProductVersion   # 1.<protocol>.<release>+<commit>[-modified]
 
 $stage = Join-Path $root "dist\stage"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }

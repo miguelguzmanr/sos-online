@@ -5,8 +5,8 @@
 
 .DESCRIPTION
   Needs a clean main pushed to GitHub, the GitHub CLI (gh) logged in, and the release signing key. Packs a signed zip
-  (make-release-zip.ps1) and creates release v0.1.<count> with it. Games look up the latest release at start and
-  offer it on the title screen; players install it with Online > Check for updates.
+  (make-release-zip.ps1) and creates release v1.<protocol>.<release> with it (tools\version.ps1). Games look up the
+  latest release at start and offer it on the title screen; players install it with Online > Check for updates.
 
 .PARAMETER GameDir
   Sea of Stars install folder. Optional: tools\game-dir.ps1 finds it (SOS_GAME_DIR, game-dir.txt, or Steam's libraries).
@@ -31,10 +31,11 @@ if ($LASTEXITCODE -ne 0) { throw "Push failed." }
 git -C $root fetch --tags --quiet origin
 
 & "$PSScriptRoot\make-release-zip.ps1" -GameDir $GameDir
-$count = (git -C $root rev-list --count HEAD).Trim()
-$tag = "v0.1.$count"
-$zip = Get-ChildItem (Join-Path $root "dist") -Filter "SosOnline-0.1.$count+*.zip" | Sort-Object LastWriteTime | Select-Object -Last 1
-if (-not $zip -or $zip.Name -like "*-modified*") { throw "Expected a clean dist\SosOnline-0.1.$count+<commit>.zip." }
+$version = (& "$PSScriptRoot\version.ps1").Trim()
+$tag = "v$version"
+if (git -C $root tag --list $tag) { throw "Release $tag exists already." }
+$zip = Get-ChildItem (Join-Path $root "dist") -Filter "SosOnline-$version+*.zip" | Sort-Object LastWriteTime | Select-Object -Last 1
+if (-not $zip -or $zip.Name -like "*-modified*") { throw "Expected a clean dist\SosOnline-$version+<commit>.zip." }
 
 if (-not $Notes) {
     $previous = gh release view --repo miguelguzmanr/sos-online --json tagName --jq .tagName 2>$null
@@ -45,4 +46,5 @@ if (-not $Notes) {
 
 gh release create $tag $zip.FullName --repo miguelguzmanr/sos-online --title "Sea of Stars Online Co-op $tag" --notes $Notes --target main
 if ($LASTEXITCODE -ne 0) { throw "Release failed." }
+git -C $root fetch --tags --quiet origin   # the new tag, so later builds count on from it
 Write-Host "Released $tag. Players see it as an available update at their next start."

@@ -65,10 +65,24 @@ internal static class AutoUpdate
     public static Version Current => typeof(AutoUpdate).Assembly.GetName().Version;
 
     /// <summary>
-    /// A version as players see it: "0.56" for 0.1.56. Releases are 0.1.&lt;commit count&gt;; the 1 never changes, so
-    /// only the count is shown.
+    /// A version as players see it: "1.24.0". Releases are 1.&lt;protocol&gt;.&lt;release&gt; (tools\version.ps1): the same
+    /// middle number plays together. The old 0.1.&lt;commit count&gt; ones show as "0.119".
     /// </summary>
-    public static string Display(Version v) => v.Minor == 1 ? $"{v.Major}.{Math.Max(v.Build, 0)}" : v.ToString(3);
+    public static string Display(Version v) =>
+        v.Major == 0 && v.Minor == 1 ? $"0.{Math.Max(v.Build, 0)}" : $"{v.Major}.{v.Minor}.{Math.Max(v.Build, 0)}";
+
+    /// <summary>
+    /// A build string from a handshake ("1.24.0+e3d3ca0-modified") as players see it: "1.24.0-modified", or "1.24.0"
+    /// with <paramref name="local"/> false. Anything unexpected comes back as it is.
+    /// </summary>
+    public static string DisplayBuild(string build, bool local = true)
+    {
+        if (string.IsNullOrEmpty(build)) return "?";
+        int plus = build.IndexOf('+');
+        string number = plus < 0 ? build : build.Substring(0, plus);
+        if (!Version.TryParse(number, out var v)) return build;
+        return Display(v) + (local && build.EndsWith("-modified") ? "-modified" : "");
+    }
 
     /// <summary>A newer release than this build, found by the lookup at start or by "Check for updates"; else null.</summary>
     public static Version Available => _available;
@@ -84,10 +98,10 @@ internal static class AutoUpdate
     /// <summary>Test harness (--sosonline-fakeavailable=V): act as if the lookup had found V.</summary>
     internal static void FakeAvailable(Version v) => _available = v;
 
-    /// <summary>"Restart to update (0.39 -> 0.45)", for the Online menus (the game's menu font has no "→").</summary>
-    /// <summary>This build as players see it: "0.58", or "0.58-modified" for a locally modified build.</summary>
+    /// <summary>This build as players see it: "1.24.0", or "1.24.0-modified" for a locally modified build.</summary>
     public static string DisplayCurrent => Display(Current) + (LocalBuild ? "-modified" : "");
 
+    /// <summary>"Restart to Update (1.24.0 -> 1.24.1)", for the Online menus (the game's menu font has no "→").</summary>
     public static string RestartLabel => _downloaded == null ? null : $"Restart to Update ({DisplayCurrent} -> {Display(_downloaded)})";
 
     /// <summary>
