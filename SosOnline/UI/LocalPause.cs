@@ -306,7 +306,7 @@ internal static class LocalPause
                     Value = () => SettingLabels.RejoinValue(Settings.Rejoin),
                     Change = dir => Settings.Rejoin = SettingLabels.NextRejoin(Settings.Rejoin, dir),
                 });
-                // Changes during co-op: every PC switches on one scheduled frame, battles from the next one on.
+                // Changes during co-op: every PC switches on one scheduled frame.
                 list.Add(new Entry
                 {
                     Label = SettingLabels.TeamTiming,
@@ -314,9 +314,17 @@ internal static class LocalPause
                     Value = () => SettingLabels.TeamTimingValue(Settings.TeamTiming),
                     Change = dir => s.SetTeamTiming(SettingLabels.NextTeamTiming(Settings.TeamTiming, dir)),
                 });
+                list.Add(new Entry
+                {
+                    Label = SettingLabels.InputDelay,
+                    Hint = SettingLabels.Help(SettingLabels.InputDelay),
+                    Value = () => s.ConfiguredDelay == 0
+                        ? $"Auto ({(int)System.Math.Round(s.Engine.Delay * 1000 / 60.0)} ms)"
+                        : SettingLabels.DelayValue(s.ConfiguredDelay),
+                    Change = dir => s.SetInputDelay(SettingLabels.NextDelay(s.ConfiguredDelay, dir)),
+                });
                 // Fixed for the run: shown, not changeable (every PC would have to switch on the same frame).
                 list.Add(new Entry { Label = SettingLabels.BattleTurns, Hint = SettingLabels.Locked, Locked = true, Value = () => SettingLabels.BattleTurnsValue(BattleTurns.OwnTurns) });
-                list.Add(new Entry { Label = SettingLabels.InputDelay, Hint = SettingLabels.Locked, Locked = true, Value = () => SettingLabels.DelayValue(s.Engine.Delay) });
                 list.Add(new Entry { Label = "Back", Action = () => GoTo(Page.Main, "Host Settings") });
                 break;
             default:

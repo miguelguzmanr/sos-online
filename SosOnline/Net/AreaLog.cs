@@ -50,6 +50,10 @@ internal sealed class AreaLog
     public TeamTiming.Modes TimingAtEntry { get; private set; }
     public List<(int frame, TeamTiming.Modes mode)> Timing { get; } = new();
 
+    /// <summary>Input delay (frames) as it was on frame L, and the host's changes on frames after L.</summary>
+    public int DelayAtEntry { get; private set; } = 2;
+    public List<(int frame, int delay)> Delays { get; } = new();
+
     /// <summary>Frames after L on which a level-up started (its barrier's release): a replay starts it there too.</summary>
     public List<int> LevelUps { get; } = new();
     /// <summary>
@@ -71,7 +75,7 @@ internal sealed class AreaLog
     public int FrameCount => _frames.Count;
 
     /// <summary>A level load was released on frame <paramref name="frame"/>: the old log is of no more use.</summary>
-    public void OnLoadReleased(int seq, int frame, double clockBase)
+    public void OnLoadReleased(int seq, int frame, double clockBase, int delayAtEntry)
     {
         Invalidate("level load");
         Seq = seq;
@@ -85,6 +89,8 @@ internal sealed class AreaLog
         Characters.RemoveAll(e => e.frame <= frame);
         TimingAtEntry = TeamTiming.Mode;
         Timing.RemoveAll(e => e.frame <= frame);
+        DelayAtEntry = delayAtEntry;
+        Delays.RemoveAll(e => e.frame <= frame);
         LevelUps.RemoveAll(f => f <= frame);
         Additive.RemoveAll(e => e.frame <= frame);
     }
@@ -106,6 +112,12 @@ internal sealed class AreaLog
     {
         Timing.Add((frame, mode));
         if (L >= 0) Plugin.Log.LogInfo($"[catchup] Team Timing change logged: {mode} from f{frame}");
+    }
+
+    public void LogDelay(int frame, int delay)
+    {
+        Delays.Add((frame, delay));
+        if (L >= 0) Plugin.Log.LogInfo($"[catchup] input delay change logged: {delay} from f{frame}");
     }
 
     /// <summary>Host: slot <paramref name="slot"/> joins (or leaves) the session on <paramref name="frame"/>.</summary>
@@ -131,6 +143,8 @@ internal sealed class AreaLog
         w.Write((byte)TimingAtEntry);
         w.Write(Timing.Count);
         foreach (var (frame, mode) in Timing) { w.Write(frame); w.Write((byte)mode); }
+        w.Write(Delays.Count);
+        foreach (var (frame, delay) in Delays) { w.Write(frame); w.Write((byte)delay); }
         w.Write(LevelUps.Count);
         foreach (int frame in LevelUps) w.Write(frame);
         w.Write(Additive.Count);
@@ -139,7 +153,8 @@ internal sealed class AreaLog
 
     public static (List<(int frame, int slot, bool join)> roster, List<(int frame, int slot, string character)> characters,
         List<int> levelUps, List<(int frame, string key, double timeBase)> additive,
-        TeamTiming.Modes timingAtEntry, List<(int frame, TeamTiming.Modes mode)> timing) ReadRoster(BinaryReader r)
+        TeamTiming.Modes timingAtEntry, List<(int frame, TeamTiming.Modes mode)> timing,
+        List<(int frame, int delay)> delays) ReadRoster(BinaryReader r)
     {
         var list = new List<(int, int, bool)>();
         for (int n = r.ReadInt32(); n > 0; n--) list.Add((r.ReadInt32(), r.ReadByte(), r.ReadBoolean()));
@@ -148,11 +163,13 @@ internal sealed class AreaLog
         var atEntry = (TeamTiming.Modes)r.ReadByte();
         var timing = new List<(int, TeamTiming.Modes)>();
         for (int n = r.ReadInt32(); n > 0; n--) timing.Add((r.ReadInt32(), (TeamTiming.Modes)r.ReadByte()));
+        var delays = new List<(int, int)>();
+        for (int n = r.ReadInt32(); n > 0; n--) delays.Add((r.ReadInt32(), r.ReadByte()));
         var levelUps = new List<int>();
         for (int n = r.ReadInt32(); n > 0; n--) levelUps.Add(r.ReadInt32());
         var additive = new List<(int, string, double)>();
         for (int n = r.ReadInt32(); n > 0; n--) additive.Add((r.ReadInt32(), r.ReadString(), r.ReadDouble()));
-        return (list, chars, levelUps, additive, atEntry, timing);
+        return (list, chars, levelUps, additive, atEntry, timing, delays);
     }
 
     /// <summary>A new lockstep run starts: its frames count from its own start, so nothing of the old run applies.</summary>
@@ -166,6 +183,7 @@ internal sealed class AreaLog
         Roster.Clear();
         Characters.Clear();
         Timing.Clear();
+        Delays.Clear();
         LevelUps.Clear();
         Additive.Clear();
     }

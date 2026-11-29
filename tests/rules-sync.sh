@@ -16,7 +16,8 @@ SAVES="$LOCALAPPDATA/../LocalLow/Sabotage Studio/Sea of Stars"
 if tasklist | grep -qi SeaOfStars; then echo "Sea of Stars is running: close it first"; exit 1; fi
 
 TURNS=${TURNS:-0} TEAM=${TEAM:-none} TEAM2=${TEAM2:-hitsonly} CHANGE=${CHANGE:-1200}
-R="--sosonline-ownturns=$TURNS --sosonline-teamtiming=$TEAM --sosonline-teamtimingat=$CHANGE:$TEAM2"
+DELAYAT=${DELAYAT:-}
+R="--sosonline-ownturns=$TURNS --sosonline-teamtiming=$TEAM --sosonline-teamtimingat=$CHANGE:$TEAM2${DELAYAT:+ --sosonline-delayat=$DELAYAT}"
 CASES=${*:-catchup reload two-door reconnect resync}
 FAILED=""
 
@@ -39,7 +40,9 @@ def load(p):
     return d
 host = load(f"{O}/state-27100.log") if os.path.exists(f"{O}/state-27100.log") else {}
 ok = bool(host)
-values = sorted(set(v for v in host.values() if v))
+def strip_delay(v):
+    return re.sub(r', delay \d+$', '', v)
+values = sorted(set(strip_delay(v) for v in host.values() if v))
 want_turns = "custom" if turns != "0" else "original"
 names = {m.lower(): m for m in ("Original", "HitsOnly", "None")}
 want = {f"turns {want_turns}, timing {names[team]}/{names[team]}", f"turns {want_turns}, timing {names[team2]}/{names[team2]}"}

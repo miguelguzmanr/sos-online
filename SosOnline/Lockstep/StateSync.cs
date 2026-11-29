@@ -60,7 +60,7 @@ internal sealed class StateSnapshot
         s.Add("pause", () => (Manager<PauseManager>.instance?.isPaused ?? false) ? "on" : "off");
         // The host's session settings as this PC applies them. A join path that didn't pass one on left a guest on
         // its default, which only showed in a later battle (2026-11-28: Team Timing on a reload join).
-        s.Add("rules", () => $"turns {(BattleTurns.OwnTurns ? "custom" : "original")}, timing {TeamTiming.Mode}/{TeamTiming.Battle}");
+        s.Add("rules", () => $"turns {(BattleTurns.OwnTurns ? "custom" : "original")}, timing {TeamTiming.Mode}/{TeamTiming.Battle}, delay {Net.Session.Instance.Engine.Delay}");
         foreach (var (k, v) in s.Components) s.Hashes.Add((k, Fnv(v)));
         double ms = sw.Elapsed.TotalMilliseconds;
         CaptureMsTotal += ms;

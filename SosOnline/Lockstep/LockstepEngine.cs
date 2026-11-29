@@ -144,8 +144,9 @@ internal sealed class LockstepEngine
         Occupied[slot] = true;
         _joinFrame[slot] = frame;
         _leaveFrame[slot] = int.MaxValue;
-        for (int f = frame; f < frame + Delay; f++) Slots(f)[slot] = InputSnapshot.Empty;
-        Plugin.Log.LogInfo($"[lockstep] slot {slot} joins at frame {frame}");
+        int d = DelayScheduledAt(frame);
+        for (int f = frame; f < frame + d; f++) Slots(f)[slot] = InputSnapshot.Empty;
+        Plugin.Log.LogInfo($"[lockstep] slot {slot} joins at frame {frame} (delay {d})");
     }
 
     /// <summary>Every input buffered for <paramref name="from"/> and later (host: brings a joiner up to date).</summary>
@@ -170,14 +171,17 @@ internal sealed class LockstepEngine
     /// <summary>Time.time at the start of a past frame (NaN if unknown).</summary>
     public float TimeAt(int frame) => _times.TryGetValue(frame, out var t) ? t : float.NaN;
 
+    /// <summary>Highest frame whose input every peer has already captured and sent for the current applied frame.</summary>
+    public int MaxPeekFrame => Math.Max(AppliedFrame + Delay, _minCaptureFrame - 1);
+
     /// <summary>
-    /// Input of a frame up to <see cref="Delay"/> frames ahead of the current one. Every peer captured those inputs
+    /// Input of a frame up to <see cref="MaxPeekFrame"/> ahead of the current one. Every peer captured those inputs
     /// before simulating the current frame, so they exist; this waits for them to arrive if needed.
     /// Returns null if the session broke or the frame is outside the reachable range.
     /// </summary>
     public InputSnapshot Peek(int frame, int channel)
     {
-        if (!Running || frame > AppliedFrame + Delay || frame < AppliedFrame - HistoryFrames + 1) return null;
+        if (!Running || frame > MaxPeekFrame || frame < AppliedFrame - HistoryFrames + 1) return null;
         if (!Complete(frame))
         {
             var sw = Stopwatch.StartNew();
@@ -215,7 +219,63 @@ internal sealed class LockstepEngine
         ch[channel] = copy;
     }
     private readonly SortedDictionary<int, List<Action>> _scheduled = new();
+    private readonly SortedDictionary<int, int> _pendingDelays = new();
+    private readonly List<(int firstApplied, int delay)> _delayHistory = new();
+    private int _minCaptureFrame;
     private InputSnapshot _lastLocal, _lastSystem;
+
+    /// <summary>Called when a scheduled delay change takes effect: (frame, oldDelay, newDelay).</summary>
+    public Action<int, int, int> DelayChanged;
+
+    /// <summary>Highest delay currently active or scheduled (used to pick safe future frames).</summary>
+    public int MaxPendingDelay
+    {
+        get
+        {
+            int max = Delay;
+            foreach (int d in _pendingDelays.Values) if (d > max) max = d;
+            return max;
+        }
+    }
+
+    /// <summary>The delay that will be active on <paramref name="frame"/> after all currently scheduled changes up to it.</summary>
+    public int DelayScheduledAt(int frame)
+    {
+        int d = Delay;
+        foreach (var kv in _pendingDelays)
+            if (kv.Key <= frame) d = kv.Value;
+        return d;
+    }
+
+    /// <summary>Scheduled delay changes taking effect strictly after <paramref name="frame"/>.</summary>
+    public IEnumerable<(int frame, int delay)> PendingDelaysAfter(int frame)
+    {
+        foreach (var kv in _pendingDelays)
+            if (kv.Key > frame) yield return (kv.Key, kv.Value);
+    }
+
+    /// <summary>
+    /// Schedules a deterministic delay change at the start of tick <paramref name="frame"/> (before capturing input for
+    /// that tick). Every peer applies the same transition on the same frame: increasing delay fills the gap frames with
+    /// empty input locally; decreasing delay skips re-capturing already-sent frames.
+    /// </summary>
+    public void ScheduleDelay(int frame, int newDelay)
+    {
+        newDelay = Math.Clamp(newDelay, 1, 15);
+        if (frame < Frame) frame = Frame;
+        _pendingDelays[frame] = newDelay;
+    }
+
+    /// <summary>The input delay (frames) that was in effect when <paramref name="appliedFrame"/> was captured.</summary>
+    public int DelayOf(int appliedFrame)
+    {
+        for (int i = _delayHistory.Count - 1; i >= 0; i--)
+            if (appliedFrame >= _delayHistory[i].firstApplied) return _delayHistory[i].delay;
+        return Delay;
+    }
+
+    /// <summary>The frame the player was looking at when the input applied on <paramref name="appliedFrame"/> was captured.</summary>
+    public int OriginOf(int appliedFrame) => appliedFrame - DelayOf(appliedFrame);
 
     /// <param name="startFrame">
     /// 0 for a new run. A PC dropping into a running session starts on the join frame: its own first Delay frames
@@ -238,6 +298,10 @@ internal sealed class LockstepEngine
         _frames.Clear();
         _times.Clear();
         _scheduled.Clear();
+        _pendingDelays.Clear();
+        _delayHistory.Clear();
+        _delayHistory.Add((startFrame, Delay));
+        _minCaptureFrame = startFrame + Delay;
         AppliedFrame = startFrame - 1;
         NewestKnownFrame = startFrame - 1;
         Hold = null;
@@ -283,6 +347,8 @@ internal sealed class LockstepEngine
         GameClock.Stop();
         _frames.Clear();
         _scheduled.Clear();
+        _pendingDelays.Clear();
+        _delayHistory.Clear();
         Plugin.Log.LogInfo($"[lockstep] stopped at frame {Frame}: {reason}");
     }
 
@@ -363,28 +429,55 @@ internal sealed class LockstepEngine
 
         if (Hold != null && Hold()) return;
 
+        // 0. Apply any scheduled delay change before capturing input for this tick (same frame on every peer).
+        if (_pendingDelays.Remove(Frame, out int newDelay) && newDelay != Delay)
+        {
+            int oldDelay = Delay;
+            int firstUnsent = Math.Max(_minCaptureFrame, Frame + oldDelay);
+            Delay = newDelay;
+            if (!Observer && newDelay > oldDelay)
+            {
+                int gapEnd = Frame + newDelay - 1;
+                for (int g = firstUnsent; g <= gapEnd; g++)
+                {
+                    var gap = Slots(g);
+                    for (int c = 0; c < InputOverride.ChannelCount; c++)
+                        gap[c] ??= InputSnapshot.Empty;
+                }
+            }
+            // Keep _minCaptureFrame identical on observers too so merging right after a delay decrease stays aligned.
+            _minCaptureFrame = newDelay > oldDelay ? Math.Max(firstUnsent, Frame + newDelay) : firstUnsent;
+            _delayHistory.Add((firstUnsent, newDelay));
+            Plugin.Log.LogInfo($"[lockstep] f{Frame}: delay {oldDelay} -> {newDelay} (firstUnsent=f{firstUnsent}, minCapture=f{_minCaptureFrame})");
+            try { DelayChanged?.Invoke(Frame, oldDelay, newDelay); }
+            catch (Exception e) { Plugin.Log.LogError($"[lockstep] delay-changed callback failed: {e}"); }
+        }
+
         // 1. Capture and send local input for a future frame.
         int target = Frame + Delay;
-        var local = InputCapture.Capture(GameBridge.PlayerForSlot(LocalSlot), _lastLocal);
-        _lastLocal = local;
-        InputSnapshot system = null;
-        if (IsHost)
+        if (target >= _minCaptureFrame)
         {
-            system = InputCapture.Capture(ReInput.players.GetSystemPlayer(), _lastSystem);
-            _lastSystem = system;
+            var local = InputCapture.Capture(GameBridge.PlayerForSlot(LocalSlot), _lastLocal);
+            _lastLocal = local;
+            InputSnapshot system = null;
+            if (IsHost)
+            {
+                system = InputCapture.Capture(ReInput.players.GetSystemPlayer(), _lastSystem);
+                _lastSystem = system;
+            }
+            if (LocalInputFilter != null)
+            {
+                local = LocalInputFilter(target, LocalSlot, local);
+                if (system != null) system = LocalInputFilter(target, InputOverride.SystemChannel, system);
+            }
+            var ch = Slots(target);
+            // A slot's first Delay frames are empty input on every PC (AddSlot); a Stage 3 joiner that is still catching
+            // up isn't in the session at all, and its own input must not drive its copy of the game either.
+            bool localIn = !Observer && InSessionAt(LocalSlot, target) && target >= _joinFrame[LocalSlot] + Delay;
+            if (localIn) ch[LocalSlot] = local;
+            if (system != null) ch[InputOverride.SystemChannel] = system;
+            if (localIn || system != null) SendInput?.Invoke(target, LocalSlot, local, system);
         }
-        if (LocalInputFilter != null)
-        {
-            local = LocalInputFilter(target, LocalSlot, local);
-            if (system != null) system = LocalInputFilter(target, InputOverride.SystemChannel, system);
-        }
-        var ch = Slots(target);
-        // A slot's first Delay frames are empty input on every PC (AddSlot); a Stage 3 joiner that is still catching
-        // up isn't in the session at all, and its own input must not drive its copy of the game either.
-        bool localIn = !Observer && InSessionAt(LocalSlot, target) && target >= _joinFrame[LocalSlot] + Delay;
-        if (localIn) ch[LocalSlot] = local;
-        if (system != null) ch[InputOverride.SystemChannel] = system;
-        if (localIn || system != null) SendInput?.Invoke(target, LocalSlot, local, system);
 
         // 2. Wait for everyone's input for this frame.
         if (!Complete(Frame))

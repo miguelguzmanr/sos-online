@@ -147,7 +147,6 @@ internal static class TimingMeter
         {
             if (_interact == -2) _interact = ActionTable.IndexOf("Interact");
             if (_interact < 0) return;
-            int delay = Engine.Delay;
             for (int slot = 0; slot < InputOverride.SlotCount; slot++)
             {
                 int number = GameBridge.PlayerNumber(slot);
@@ -155,11 +154,13 @@ internal static class TimingMeter
                 for (int f = from; f <= now; f++)
                 {
                     var snap = Engine.PeekApplied(f, slot);
-                    if (snap != null && (snap.Bits[_interact] & ActionBits.ButtonDown) != 0) Press(number, f - delay);
-                    if (snap != null && (snap.Bits[_interact] & ActionBits.ButtonUp) != 0) Releases[number - 1].Add(f - delay);
+                    if (snap == null) continue;
+                    int origin = Engine.OriginOf(f);
+                    if ((snap.Bits[_interact] & ActionBits.ButtonDown) != 0) Press(number, origin);
+                    if ((snap.Bits[_interact] & ActionBits.ButtonUp) != 0) Releases[number - 1].Add(origin);
                     // --sosonline-trace: every press and release, to line them up with the game's calls.
-                    if (snap != null && _trace && (snap.Bits[_interact] & (ActionBits.ButtonDown | ActionBits.ButtonUp)) != 0)
-                        Plugin.Log.LogInfo($"[timingmeter] f{f} P{number} {((snap.Bits[_interact] & ActionBits.ButtonDown) != 0 ? "press" : "release")} (origin f{f - delay})");
+                    if (_trace && (snap.Bits[_interact] & (ActionBits.ButtonDown | ActionBits.ButtonUp)) != 0)
+                        Plugin.Log.LogInfo($"[timingmeter] f{f} P{number} {((snap.Bits[_interact] & ActionBits.ButtonDown) != 0 ? "press" : "release")} (origin f{origin})");
                 }
                 Scanned[slot] = now;
             }

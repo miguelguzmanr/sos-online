@@ -36,7 +36,7 @@ internal static class GameClock
     public const int FrameBase = 10_000_000;
 
     /// <summary>Unscaled time per lockstep frame: the fixed step <see cref="Game.GameBridge.LockTime"/> sets.</summary>
-    private const float Step = 1f / 60f;
+    public const float Step = 1f / 60f;
 
     public static bool Enabled = true;
     public static bool Set { get; private set; }

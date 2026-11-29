@@ -164,6 +164,7 @@ internal sealed partial class Session
     private int _startSlot;
     private bool _startAuto;
     private int _desyncNotifiedFrame = -1;
+    private int _lastDelayChangeFrame = -1;
 
     public IEnumerable<(int slot, string name, float rtt, bool ready)> Peers =>
         _peers.Values.Select(p => (p.Slot, p.Name, p.RttMs, p.Ready));
@@ -229,6 +230,31 @@ internal sealed partial class Session
         }
         _area.LogTiming(frame, mode);
         Engine.Schedule(frame, () => TeamTiming.Apply(mode, frame));
+    }
+
+    /// <summary>
+    /// Host: Input Delay changes. Before co-op starts this sets the starting delay; during co-op every PC switches on
+    /// one scheduled frame (and the area log keeps it so a catch-up replay switches on the same frame).
+    /// </summary>
+    public void SetInputDelay(int configuredDelay)
+    {
+        ConfiguredDelay = configuredDelay;
+        if (!IsHost || !Engine.Running || Phase != Phase.Running) return;
+        int target = configuredDelay > 0 ? Math.Clamp(configuredDelay, 1, 15) : AutoDelay();
+        int scheduledCurrent = Engine.DelayScheduledAt(int.MaxValue);
+        if (target == scheduledCurrent) return;
+        int frame = Math.Max(Engine.AppliedFrame + Engine.MaxPendingDelay + 3, _lastDelayChangeFrame + 1);
+        _lastDelayChangeFrame = frame;
+        Plugin.Log.LogInfo($"[session] f{Engine.AppliedFrame} host sets input delay {target} (configured={configuredDelay}) at f{frame}");
+        foreach (var peer in _peers.Values.Where(p => !p.Pending || p.CatchUp == CatchUpStep.Running))
+        {
+            var (w, ms) = Protocol.Begin(Msg.InputDelay);
+            w.Write(frame);
+            w.Write((byte)target);
+            Send(peer.Id, ms, true);
+        }
+        _area.LogDelay(frame, target);
+        Engine.ScheduleDelay(frame, target);
     }
 
     private string _sentDlc = "";
@@ -468,14 +494,14 @@ internal sealed partial class Session
         return GameClock.NextBase(GameClock.Now + lead);
     }
 
-    private const int MinAutoDelay = 4;
+    private const int MinAutoDelay = 2;
 
     private int AutoDelay()
     {
-        // One-way latency plus a little jitter headroom, in 60 Hz frames. At least 4: on 2026-11-15 every drop-in at
-        // delay 3 (35 ms ping) went out of sync within seconds, and none at 5, 6 or 15 did. Cause not found yet.
+        // One-way latency plus jitter headroom, in 60 Hz frames. Lowered from 4 to 2 (~33 ms floor) after GameClock,
+        // physics phase alignment, and load/level-up/additive barriers eliminated the earlier low-delay desyncs.
         float rtt = _peers.Count == 0 ? 0 : _peers.Values.Max(p => p.RttMs);
-        int frames = (int)Math.Ceiling((rtt * 0.5f + 25f) / (1000f / 60f));
+        int frames = (int)Math.Ceiling((rtt * 0.5f + 15f) / (1000f / 60f));
         return Math.Clamp(frames, MinAutoDelay, 15);
     }
 
@@ -1303,6 +1329,14 @@ internal sealed partial class Session
                 Engine.Schedule(at, () => TeamTiming.Apply(mode, at));
                 break;
             }
+            case Msg.InputDelay:
+            {
+                int at = r.ReadInt32();
+                int delay = r.ReadByte();
+                if (!Engine.Running) break;
+                Engine.ScheduleDelay(at, delay);
+                break;
+            }
             case Msg.Removed:
                 _hostTakesBack = false; // no reconnecting to a game we were removed from
                 Plugin.Log.LogInfo("[session] the host removed this PC from co-op");
@@ -1540,6 +1574,14 @@ internal sealed partial class Session
         };
         Engine.Stalled = OnStalled;
         Engine.LeftSession = OnLeftSession;
+        Engine.DelayChanged = (frame, oldD, newD) =>
+        {
+            Plugin.Log.LogInfo($"[session] f{frame} input delay {oldD} -> {newD}");
+            if (!CatchingUp)
+                Toast.Show($"Input Delay: {(int)Math.Round(newD * 1000 / 60.0)} ms");
+        };
+        _lastDelayChangeFrame = -1;
+        TimingCompensation.Reset();
         _releaseFrames.Clear();
         _entryFrame = -1;
         _autoJoin = LocalSlot > 0;
@@ -1600,6 +1642,7 @@ internal sealed partial class Session
         BattleTurns.SetRule(false);
         TeamTiming.SetRule(TeamTiming.Modes.Original);
         TeamTiming.Reset();
+        TimingCompensation.Reset();
         LevelUps.Reset();
         // A guest that re-syncs drops in again by a reload; anyone else plays alone from here.
         if (!_resyncing) ReturnToSolo();
@@ -1955,7 +1998,7 @@ internal sealed partial class Session
             LoadBarrier.Release();
             // Every PC autosaves at the end of this frame: a later joiner can catch up from here (Stage 3).
             _entryFrame = frame;
-            if (IsHost) _area.OnLoadReleased(seq, frame, timeBase);
+            if (IsHost) _area.OnLoadReleased(seq, frame, timeBase, Engine.Delay);
             if (_reloadSpawn != null)
             {
                 // The game re-forms the followers around the leader as the level starts; put them back after it.
@@ -2290,7 +2333,7 @@ internal sealed partial class Session
     /// can't be past the frames whose System input the host has sent (up to AppliedFrame + Delay + 1), and reliable
     /// ordering delivers the message before anything the host sends later.
     /// </summary>
-    private int FirstSafeFrame => Engine.AppliedFrame + Engine.Delay + 2;
+    private int FirstSafeFrame => Engine.AppliedFrame + Engine.MaxPendingDelay + 2;
 
     /// <summary>Guest: "Leave session" in the local pause screen. The host picks the frame (deterministic for everyone).</summary>
     public void RequestLeave()
@@ -2661,7 +2704,7 @@ internal sealed partial class Session
     /// </summary>
     private void CancelDropIn(string why)
     {
-        int at = Engine.AppliedFrame + Engine.Delay + 3;
+        int at = Engine.AppliedFrame + Engine.MaxPendingDelay + 3;
         Engine.ReleasePlayers(at);
         foreach (var peer in _peers.Values.Where(p => !p.Pending))
         {
@@ -2687,7 +2730,9 @@ internal sealed partial class Session
     /// <param name="areaReturn">A return to the area start: reload even in a battle (only a level load postpones it).</param>
     private void JoinNow(PartySpawn spawnAt = null, bool areaReturn = false)
     {
-        int at = Engine.AppliedFrame + Engine.Delay + 3;
+        int at = Engine.AppliedFrame + Engine.MaxPendingDelay + 3;
+        int joinDelay = Engine.DelayScheduledAt(at);
+        var pendingDelays = Engine.PendingDelaysAfter(at).ToList();
         Engine.ReleasePlayers(at);
         var spawn = spawnAt ?? GameBridge.CaptureParty();
         var slots = _joiners.Select(id => _peers[id].Slot).OrderBy(s => s).ToList();
@@ -2723,7 +2768,7 @@ internal sealed partial class Session
             var peer = _peers[id];
             var (w, ms) = Protocol.Begin(Msg.DropIn);
             w.Write(Engine.Seed);
-            w.Write(Engine.Delay);
+            w.Write(joinDelay);
             w.Write(at);
             foreach (bool o in occupied) w.Write(o);
             foreach (int p in GameBridge.SlotPlayerIndex) w.Write(p);
@@ -2735,6 +2780,14 @@ internal sealed partial class Session
             WriteRules(w);
             Send(id, ms, true);
 
+            foreach (var (df, dd) in pendingDelays)
+            {
+                var (dw, dms) = Protocol.Begin(Msg.InputDelay);
+                dw.Write(df);
+                dw.Write((byte)dd);
+                Send(id, dms, true);
+            }
+
             foreach (var (frame, ch) in Engine.BufferedFrom(at).OrderBy(f => f.frame).ToList())
                 for (int s = 0; s < InputOverride.SlotCount; s++)
                 {
@@ -2742,7 +2795,7 @@ internal sealed partial class Session
                     SendInputTo(id, frame, s, ch[s], s == LocalSlot ? ch[InputOverride.SystemChannel] : null);
                 }
             peer.Pending = false;
-            peer.LastInputFrame = at + Engine.Delay - 1;
+            peer.LastInputFrame = at + joinDelay - 1;
         }
 
         ScheduleReloadInPlace(at, _dropInSlot, spawn, slots, timeBase, dlc, areaReturn);
@@ -2980,7 +3033,7 @@ internal sealed partial class Session
     {
         var (w, ms) = Protocol.Begin(Msg.CatchUp);
         w.Write(Engine.Seed);
-        w.Write(Engine.Delay);
+        w.Write(_area.DelayAtEntry);
         w.Write(_area.L);
         w.Write(_area.Seq);
         w.Write(_area.ClockBase);
@@ -3027,7 +3080,7 @@ internal sealed partial class Session
     /// <summary>Host: the joiner replayed up to the live session. It joins on a frame a little ahead, on every PC.</summary>
     private void MergeCaughtUp(Peer peer, int joinerFrame)
     {
-        int at = Engine.AppliedFrame + Engine.Delay + 3;
+        int at = Engine.AppliedFrame + Engine.MaxPendingDelay + 3;
         // Joiners already replaying get it live; the ones not started yet get it with the area log.
         foreach (var p in _peers.Values.Where(p => !p.Pending || p == peer || p.CatchUp == CatchUpStep.Running))
         {
@@ -3041,7 +3094,7 @@ internal sealed partial class Session
         Engine.Schedule(at, () => GameBridge.RegisterSlotPlayers(new[] { slot }));
         peer.Pending = false;
         peer.CatchUp = CatchUpStep.None;
-        peer.LastInputFrame = at + Engine.Delay - 1;
+        peer.LastInputFrame = at + Engine.DelayScheduledAt(at) - 1;
         _area.LogRoster(at, slot, true);
         BroadcastRoster();
         Status = $"{peer.Name} joined";
@@ -3069,7 +3122,7 @@ internal sealed partial class Session
         int saveSlot = r.ReadInt32();
         var party = PartySpawn.Read(r);
         int live = r.ReadInt32();
-        var (roster, characters, levelUps, additive, timingAtEntry, timing) = AreaLog.ReadRoster(r);
+        var (roster, characters, levelUps, additive, timingAtEntry, timing, delays) = AreaLog.ReadRoster(r);
         var dlc = ReadDlc(r);
         bool ownTurns = r.ReadBoolean();
         r.ReadByte(); // the session's Team Timing now; the replay starts from the one at L (timingAtEntry)
@@ -3116,6 +3169,11 @@ internal sealed partial class Session
             var m = mode;
             Engine.Schedule(at, () => TeamTiming.Apply(m, at));
             Plugin.Log.LogInfo($"[catchup] replaying Team Timing change: {m} from f{at}");
+        }
+        foreach (var (frame, d) in delays)
+        {
+            Engine.ScheduleDelay(frame, d);
+            Plugin.Log.LogInfo($"[catchup] replaying input delay change: {d} from f{frame}");
         }
         foreach (int frame in levelUps)
         {

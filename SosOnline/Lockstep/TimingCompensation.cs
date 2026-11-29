@@ -31,22 +31,40 @@ internal static class TimingCompensation
     public static bool Enabled = true;
 
     private static LockstepEngine Engine => Session.Instance.Engine;
-    private static bool Active => Enabled && InputOverride.Active && Engine.Running && Engine.Delay > 0 && Engine.AppliedFrame >= 0;
+    internal static bool Active => Enabled && InputOverride.Active && Engine.Running && Engine.Delay > 0 && Engine.AppliedFrame >= 0;
 
     [ThreadStatic] private static bool _reentrant;
 
-    public static int DeferredAttacks, BlockChecks, BlockUpgrades, BlockDowngrades;
+    public static int DeferredAttacks, BlockChecks, BlockUpgrades, BlockDowngrades, QteUpgrades;
     private static int _interact = -2;
+    /// <summary>Origin game-time of each channel's last consumed in-flight block press, so rapid multi-hit enemy attacks inside one block window stay blocked.</summary>
+    private static readonly float[] _consumedBlockOrigin = { float.NaN, float.NaN, float.NaN };
 
     /// <summary>Frame the game last hit an impact (for the test bot): Rewired player id → applied frame.</summary>
     public static readonly Dictionary<int, int> LastImpactFrame = new();
+
+    internal static int InteractIndex()
+    {
+        if (_interact == -2) _interact = ActionTable.IndexOf("Interact");
+        return _interact;
+    }
+
+    public static void Reset()
+    {
+        for (int i = 0; i < _consumedBlockOrigin.Length; i++) _consumedBlockOrigin[i] = float.NaN;
+        LastImpactFrame.Clear();
+        TimingCompensationMoves.Reset();
+    }
 
     public static void Install(Harmony harmony)
     {
         Patch(harmony, typeof(TimedAttackHandler), nameof(TimedAttackHandler.GetResult), nameof(AttackGetResultPrefix), prefix: true);
         Patch(harmony, typeof(PlayerCombatActor), nameof(PlayerCombatActor.GetBlockResult), nameof(BlockResultPostfix), prefix: false);
-        foreach (var name in new[] { nameof(TimeQTEHandler.GetQTEResult), nameof(TimeQTEHandler.IsTooEarly), nameof(TimeQTEHandler.IsOnTime), nameof(TimeQTEHandler.IsTooLate) })
-            Patch(harmony, typeof(TimeQTEHandler), name, nameof(QteTimePrefix), prefix: true);
+        // TimeQTEHandler.IsTooEarly / IsOnTime / IsTooLate are inlined into IUpdatableUpdate in IL2CPP; patch
+        // IUpdatableUpdate directly for look-ahead before timeout and GetQTEResult for origin-time grading.
+        Patch(harmony, typeof(TimeQTEHandler), nameof(TimeQTEHandler.IUpdatableUpdate), nameof(QteUpdatePrefix), prefix: true);
+        Patch(harmony, typeof(TimeQTEHandler), nameof(TimeQTEHandler.GetQTEResult), nameof(QteTimePrefix), prefix: true);
+        TimingCompensationMoves.Install(harmony);
     }
 
     private static void Patch(Harmony harmony, Type type, string method, string patch, bool prefix)
@@ -106,24 +124,19 @@ internal static class TimingCompensation
             Owner = handler.combatActor?.Player,
             Allowed = allowed,
         };
-        bool hadOverride = handler.overrideAfterHitWindowDuration;
-        float previousOverride = handler.overridenAfterHitWindowDuration;
-
-        // Judge the impact Delay frames later, when every press made up to the visible impact has arrived. The game's
-        // after-hit window is stretched by the delay so it keeps waiting for presses still in flight; the verdict
-        // itself comes from the press origin times (Grade), so the stretch never makes timing more lenient.
+        // Judge the impact Delay frames later, when every press made up to the visible impact has arrived. No extra
+        // stretch is needed on AfterWindow: waiting AfterWindow from impact + Delay already advances past impact.Time +
+        // AfterWindow, so Grade's look-ahead (up to MaxPeekFrame) sees every press made in the after-hit window without
+        // doubling the hang on misses.
         Engine.Schedule(impact.Frame + Engine.Delay, () =>
         {
             _reentrant = true;
             try
             {
-                handler.OverrideAfterHitWindowDuration(impact.AfterWindow + Engine.Delay / 60f + 0.02f);
                 Action<TeamQTEResult> graded = result =>
                 {
                     try
                     {
-                        if (hadOverride) handler.OverrideAfterHitWindowDuration(previousOverride);
-                        else handler.StopOverrideAfterHitWindowDuration();
                         result = Regrade(result, impact);
                         TeamTiming.NoteLimited(result, impact.Allowed);
                         UI.TimingMeter.Report(UI.TimingMeter.Kind.Hit, impact.Frame, impact.BeforeWindow, impact.AfterWindow, MeterGrades(result, impact.Allowed));
@@ -151,7 +164,7 @@ internal static class TimingCompensation
     }
 
     /// <summary>Team Timing: every other player's entry becomes "no press", so only the allowed players' presses count.</summary>
-    private static void Limit(TeamQTEResult result, HashSet<int> allowed, string what)
+    internal static void Limit(TeamQTEResult result, HashSet<int> allowed, string what)
     {
         var list = result?.results;
         if (list == null || allowed == null) return;
@@ -189,11 +202,17 @@ internal static class TimingCompensation
             var existing = result.GetResultForPlayer(p);
             EQTEResult game = existing != null && existing.owner != null ? existing.result : EQTEResult.FailDidNoPress;
             int channel = InputOverride.ChannelOf(p);
-            EQTEResult mine = channel >= 0 && channel < InputOverride.SlotCount ? Grade(channel, impact) : game;
+            int usedFrame = -1;
+            EQTEResult mine = channel >= 0 && channel < InputOverride.SlotCount ? Grade(channel, impact, out usedFrame) : game;
             // Never take away a hit the game already counted: it showed the success flash (judged on arrival).
             // A press counts if it was in time when made or when it arrived.
-            if (!IsSuccess(mine) && IsSuccess(game)) { mine = game; KeptByGame++; }
-            if (impact.Allowed != null && !impact.Allowed.Contains(Game.GameBridge.SlotOf(p))) mine = EQTEResult.FailDidNoPress;
+            if (!IsSuccess(mine) && IsSuccess(game)) { mine = game; KeptByGame++; usedFrame = -1; }
+            if (impact.Allowed != null && !impact.Allowed.Contains(Game.GameBridge.SlotOf(p))) { mine = EQTEResult.FailDidNoPress; usedFrame = -1; }
+            if (IsSuccess(mine) && usedFrame > Engine.AppliedFrame)
+            {
+                Engine.Consume(usedFrame, channel, InteractIndex());
+                UI.TimingMeter.Press(UI.TimingMeter.NumberOf(p), Engine.OriginOf(usedFrame));
+            }
             grades.Add((p, mine));
             if (mine != game) changed = true;
             // Always logged (a few lines per battle): comparing both PCs' logs shows whether a battle desync came from timing.
@@ -210,7 +229,7 @@ internal static class TimingCompensation
     /// entry: replacing it with a new pooled result dropped both, and the game crashed reading them in the Mooncradle
     /// training battle (findings §17).
     /// </summary>
-    private static void SetResult(TeamQTEResult result, Player p, EQTEResult verdict)
+    internal static void SetResult(TeamQTEResult result, Player p, EQTEResult verdict)
     {
         var list = result.results;
         if (list != null)
@@ -228,7 +247,7 @@ internal static class TimingCompensation
     /// <summary>Hits and blocks the mod would have failed but the game had already counted (kept).</summary>
     public static int KeptByGame;
 
-    private static bool IsSuccess(EQTEResult r) => r is EQTEResult.SuccessBeforeEvent or EQTEResult.SuccessAfterEvent or EQTEResult.SuccessPerfect;
+    internal static bool IsSuccess(EQTEResult r) => r is EQTEResult.SuccessBeforeEvent or EQTEResult.SuccessAfterEvent or EQTEResult.SuccessPerfect;
 
     /// <summary>The grades Regrade made last (the meter's source: the result's rewritten entries don't read back their player).</summary>
     private static List<(Player p, EQTEResult v)> _lastGrades;
@@ -250,38 +269,48 @@ internal static class TimingCompensation
     }
 
     /// <summary>The game's timed-hit rules applied to when the player pressed (measured, see README).</summary>
-    private static EQTEResult Grade(int channel, Impact impact)
+    private static EQTEResult Grade(int channel, Impact impact, out int usedFrame)
     {
-        if (_interact == -2) _interact = ActionTable.IndexOf("Interact");
-        if (_interact < 0) return EQTEResult.FailDidNoPress;
-        int delay = Engine.Delay;
-        int latestBefore = -1, firstAfter = -1;
+        usedFrame = -1;
+        int interact = InteractIndex();
+        if (interact < 0) return EQTEResult.FailDidNoPress;
+        int minFrame = Math.Max(Engine.StartFrame, impact.Frame - 60);
+        int maxFrame = Engine.MaxPeekFrame;
+        int latestBeforeApplied = -1, firstAfterApplied = -1;
         float tBefore = 0, afterDelta = 0;
-        for (int applied = impact.Frame - 60; applied <= Engine.AppliedFrame + delay; applied++)
+        for (int applied = minFrame; applied <= maxFrame; applied++)
         {
             var snap = Engine.Peek(applied, channel);
             if (snap == null) continue;
-            if ((snap.Bits[_interact] & ActionBits.ButtonDown) == 0) continue;
-            int origin = applied - delay;
+            if ((snap.Bits[interact] & ActionBits.ButtonDown) == 0) continue;
+            int origin = Engine.OriginOf(applied);
             if (origin <= impact.Frame)
             {
                 // Before the impact time runs normally: compare when the player pressed with the visible impact.
                 float t = Engine.TimeAt(origin);
-                if (!float.IsNaN(t)) { latestBefore = origin; tBefore = t; }
+                if (!float.IsNaN(t)) { latestBeforeApplied = applied; tBefore = t; }
             }
-            else if (firstAfter < 0)
+            else if (firstAfterApplied < 0)
             {
                 // The game ends the after-hit window in the first frame whose time is past it, but still takes a
                 // press read in that same frame: compare the window with the time of the frame before the press.
                 float tPrev = Engine.TimeAt(origin - 1);
                 if (float.IsNaN(tPrev)) continue;
-                firstAfter = origin;
+                firstAfterApplied = applied;
                 afterDelta = tPrev - impact.Time;
             }
         }
         // A press stays valid for BeforeWindow; the impact checks it (measured: 7 frames before the impact succeed, 8 fail).
-        if (latestBefore >= 0 && impact.Time - tBefore <= impact.BeforeWindow) return EQTEResult.SuccessBeforeEvent;
-        if (firstAfter >= 0 && afterDelta <= impact.AfterWindow) return EQTEResult.SuccessAfterEvent;
+        if (latestBeforeApplied >= 0 && impact.Time - tBefore <= impact.BeforeWindow)
+        {
+            usedFrame = latestBeforeApplied;
+            return EQTEResult.SuccessBeforeEvent;
+        }
+        if (firstAfterApplied >= 0 && afterDelta <= impact.AfterWindow)
+        {
+            usedFrame = firstAfterApplied;
+            return EQTEResult.SuccessAfterEvent;
+        }
         return EQTEResult.FailDidNoPress;
     }
 
@@ -327,8 +356,8 @@ internal static class TimingCompensation
         var meterGrades = new List<(Rewired.Player player, bool success)>();
         try
         {
-            if (_interact == -2) _interact = ActionTable.IndexOf("Interact");
-            if (_interact < 0) return;
+            int interact = InteractIndex();
+            if (interact < 0) return;
             // Whose presses count: the game's team block lets every player block (Original); Team Timing may limit
             // it to the blocking character's player. Each of them is judged from their own presses: judging only one
             // (the character's player) left the others' presses to the game, which sees them D frames late.
@@ -345,7 +374,8 @@ internal static class TimingCompensation
             float duration = handler != null ? handler.GetBlockDuration() : 0.133f;
             meterWindow = duration;
             int hit = Engine.AppliedFrame;
-            int delay = Engine.Delay;
+            int maxFrame = Engine.MaxPeekFrame;
+            int minFrame = Math.Max(Engine.StartFrame, hit - 90);
             // The hit is processed before the block handler ends an expiring block in the same frame, so a block
             // counts if it was still up at the end of the previous frame (measured: presses 0..8 frames before succeed).
             float tHit = Engine.TimeAt(hit);
@@ -359,16 +389,31 @@ internal static class TimingCompensation
                 // Most recent press the player made at or before the hit (as they saw it), looking up to Delay frames ahead.
                 bool success = false;
                 int usedFrame = -1;
-                for (int applied = hit + delay; applied > hit - 90; applied--)
+                for (int applied = maxFrame; applied >= minFrame; applied--)
                 {
                     var snap = Engine.Peek(applied, channel);
-                    if (snap == null) return; // session broke; leave the game's own verdict
-                    if ((snap.Bits[_interact] & ActionBits.ButtonDown) == 0) continue;
-                    float tOrigin = Engine.TimeAt(applied - delay);
+                    if (snap == null)
+                    {
+                        if (applied > hit) return; // session broke while awaiting in-flight frame; keep game verdict
+                        break; // reached the start of buffered history
+                    }
+                    if ((snap.Bits[interact] & ActionBits.ButtonDown) == 0) continue;
+                    int origin = Engine.OriginOf(applied);
+                    float tOrigin = Engine.TimeAt(origin);
                     if (float.IsNaN(tOrigin) || tOrigin > tHit) continue; // pressed after the hit
                     success = tBeforeHit - tOrigin <= duration;
                     usedFrame = applied;
                     break;
+                }
+                // A press we already consumed on an earlier rapid hit stays valid for its full block duration.
+                if (!success && channel >= 0 && channel < _consumedBlockOrigin.Length)
+                {
+                    float prevT = _consumedBlockOrigin[channel];
+                    if (!float.IsNaN(prevT) && prevT <= tHit && tBeforeHit - prevT <= duration)
+                    {
+                        success = true;
+                        usedFrame = -1;
+                    }
                 }
                 // Never take away a block the game already counted: it showed the flash and the checkmark (judged
                 // on arrival). A press counts if it was in time when made or when it arrived.
@@ -387,8 +432,12 @@ internal static class TimingCompensation
                 if (success && usedFrame > hit)
                 {
                     // Don't replay the block late. The meter no longer sees the press in the input, so it's told here.
-                    Engine.Consume(usedFrame, channel, _interact);
-                    UI.TimingMeter.Press(UI.TimingMeter.NumberOf(player), usedFrame - delay);
+                    int origin = Engine.OriginOf(usedFrame);
+                    float tOrigin = Engine.TimeAt(origin);
+                    if (!float.IsNaN(tOrigin) && channel >= 0 && channel < _consumedBlockOrigin.Length)
+                        _consumedBlockOrigin[channel] = tOrigin;
+                    Engine.Consume(usedFrame, channel, interact);
+                    UI.TimingMeter.Press(UI.TimingMeter.NumberOf(player), origin);
                     inFlight = true;
                 }
                 if (success == gameSaid)
@@ -399,7 +448,8 @@ internal static class TimingCompensation
                 var verdict = success ? EQTEResult.SuccessBeforeEvent : EQTEResult.FailDidNoPress;
                 SetResult(__result, player, verdict);
                 if (success) BlockUpgrades++; else BlockDowngrades++;
-                Plugin.Log.LogInfo($"[timing] block at f{hit} by player {player.id}: game={(gameSaid ? "success" : "fail")} → {verdict} (press at f{usedFrame}, origin f{usedFrame - delay})");
+                int originLog = usedFrame >= 0 ? Engine.OriginOf(usedFrame) : -1;
+                Plugin.Log.LogInfo($"[timing] block at f{hit} by player {player.id}: game={(gameSaid ? "success" : "fail")} → {verdict} (press at f{usedFrame}, origin f{originLog})");
             }
             // The press hasn't reached the game yet, so the character would take the hit with no block pose.
             // Play the game's own block now, on the hit frame (every PC decides this the same way); once, and only
@@ -435,12 +485,62 @@ internal static class TimingCompensation
 
     // ---------------------------------------------------------------- time-to-event QTEs
 
+    private static bool QteUpdatePrefix(TimeQTEHandler __instance)
+    {
+        if (!Active || !NativeCode.Is<TimeQTEHandler>(__instance)) return true;
+        if (__instance.qteDispatched || !__instance.processInputs || __instance.hitTooEarly) return true;
+        try
+        {
+            var qteObj = __instance.qteObject;
+            if (qteObj == null) return true;
+            float timeToQTE = qteObj.TimeToQTE();
+            // Only look ahead on the timeout frame so normal frames incur zero Peek overhead.
+            if (!__instance.IsTooLate(timeToQTE)) return true;
+
+            var player = __instance.owner?.Player;
+            if (player == null) return true;
+            int channel = InputOverride.ChannelOf(player);
+            int interact = InteractIndex();
+            if (channel < 0 || interact < 0) return true;
+
+            int now = Engine.AppliedFrame;
+            int maxFrame = Engine.MaxPeekFrame;
+            for (int applied = now + 1; applied <= maxFrame; applied++)
+            {
+                var snap = Engine.Peek(applied, channel);
+                if (snap == null) return true;
+                if ((snap.Bits[interact] & ActionBits.ButtonDown) == 0) continue;
+                int origin = Engine.OriginOf(applied);
+                float tOrigin = Engine.TimeAt(origin);
+                if (float.IsNaN(tOrigin)) continue;
+                float originTimeToQTE = timeToQTE + (Time.time - tOrigin);
+                if (__instance.IsTooEarly(originTimeToQTE) || __instance.IsTooLate(originTimeToQTE)) continue;
+
+                Engine.Consume(applied, channel, interact);
+                QTEResult res;
+                _reentrant = true;
+                try { res = __instance.GetQTEResult(originTimeToQTE); }
+                finally { _reentrant = false; }
+                __instance.onQTE?.Invoke(__instance, res);
+                __instance.qteDispatched = true;
+                QteUpgrades++;
+                Plugin.Log.LogInfo($"[timing] time-qte f{now} player {player.id}: rescued {res.result} (press f{applied}, origin f{origin}, dt={originTimeToQTE:F3})");
+                return false;
+            }
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.LogError($"[timing] time-qte look-ahead failed: {e}");
+        }
+        return true;
+    }
+
     private static void QteTimePrefix(TimeQTEHandler __instance, ref float __0)
     {
-        if (!Active || !NativeCode.Is<TimeQTEHandler>(__instance)) return;
-        float then = Engine.TimeAt(Engine.AppliedFrame - Engine.Delay);
+        if (_reentrant || !Active || !NativeCode.Is<TimeQTEHandler>(__instance)) return;
+        float then = Engine.TimeAt(Engine.OriginOf(Engine.AppliedFrame));
         if (float.IsNaN(then)) return;
-        // Time to the event as it was when the player pressed (Delay frames ago).
+        // Time to the event as it was when the player pressed (origin of this frame's inputs).
         __0 += Time.time - then;
     }
 }

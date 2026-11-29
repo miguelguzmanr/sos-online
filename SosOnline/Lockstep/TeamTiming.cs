@@ -79,6 +79,8 @@ internal static class TeamTiming
         Patch(harmony, typeof(EncounterController), nameof(EncounterController.OnEnemiesTurn), nameof(AttackDonePrefix), true);
         Patch(harmony, typeof(TimedBlockHandler), nameof(TimedBlockHandler.IUpdatableUpdate), nameof(BlockUpdatePrefix), true);
         Patch(harmony, typeof(TimedBlockHandler), nameof(TimedBlockHandler.IUpdatableUpdate), nameof(BlockUpdatePostfix), false);
+        Patch(harmony, typeof(SinglePlayerPlusBlock), nameof(SinglePlayerPlusBlock.IUpdatableUpdate), nameof(SppBlockUpdatePrefix), true);
+        Patch(harmony, typeof(SinglePlayerPlusBlock), nameof(SinglePlayerPlusBlock.IUpdatableUpdate), nameof(BlockUpdatePostfix), false);
         Patch(harmony, typeof(TimedHitPlayerUI), nameof(TimedHitPlayerUI.AddResult), nameof(PanelRowPostfix), false);
         Patch(harmony, typeof(TimedHitUI), nameof(TimedHitUI.ClearUIs), nameof(PanelClearPostfix), false);
     }
@@ -212,6 +214,30 @@ internal static class TeamTiming
     {
         if (!Limited || Battle == Modes.Original || !NativeCode.Is<TimedBlockHandler>(__instance)) return;
         try { _context = ForBlock(__instance.combatActor); } catch { _context = null; }
+    }
+
+    /// <summary>
+    /// In co-op (isMultiplayerBlockActive), TimedBlockHandler.IUpdatableUpdate returns immediately and every player's
+    /// block press is read by SinglePlayerPlusBlock.IUpdatableUpdate instead. Restrict it to the owners of the current
+    /// block targets so non-allowed players' presses don't trigger block poses or flashes on Hits Only / None.
+    /// </summary>
+    private static void SppBlockUpdatePrefix(SinglePlayerPlusBlock __instance)
+    {
+        if (!Limited || Battle == Modes.Original || !NativeCode.Is<SinglePlayerPlusBlock>(__instance)) return;
+        try
+        {
+            var targets = __instance.blockTargets;
+            if (targets == null || targets.Count == 0) return;
+            var allowed = new HashSet<int>();
+            for (int i = 0; i < targets.Count; i++)
+            {
+                var who = ForBlock(targets[i]);
+                if (who == null) { _context = null; return; } // at least one unowned character: anyone may block
+                foreach (int s in who) allowed.Add(s);
+            }
+            _context = allowed;
+        }
+        catch { _context = null; }
     }
 
     private static void BlockUpdatePostfix() => _context = null;

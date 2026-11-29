@@ -825,7 +825,7 @@ internal static class NativeMenus
         yield return ($"{SettingLabels.TeamTiming}: {SettingLabels.TeamTimingValue(Settings.TeamTiming)}",
             () => { s.SetTeamTiming(SettingLabels.NextTeamTiming(Settings.TeamTiming)); ShowPage(HostOptionsPage, SettingLabels.TeamTiming); });
         yield return ($"{SettingLabels.InputDelay}: {SettingLabels.DelayValue(s.ConfiguredDelay)}",
-            () => { s.ConfiguredDelay = SettingLabels.NextDelay(s.ConfiguredDelay); ShowPage(HostOptionsPage, SettingLabels.InputDelay); });
+            () => { s.SetInputDelay(SettingLabels.NextDelay(s.ConfiguredDelay)); ShowPage(HostOptionsPage, SettingLabels.InputDelay); });
         yield return ("Back", () => ShowPage(MainPage, "Host Settings"));
     }
 

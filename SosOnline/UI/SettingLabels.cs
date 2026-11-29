@@ -43,15 +43,15 @@ internal static class SettingLabels
         (Lockstep.TeamTiming.Modes)(((int)mode + dir + 3) % 3);
 
     /// <summary>Input delay in frames: 0 is Auto (from the ping).</summary>
-    private static readonly int[] Delays = { 0, 3, 5, 8 };
+    private static readonly int[] Delays = { 0, 2, 5, 8 };
 
     public static string DelayValue(int frames) => frames switch
     {
         0 => "Auto",
-        3 => "Low",
+        2 => "Low",
         5 => "Medium",
         8 => "High",
-        _ => $"{frames * 17} ms",
+        _ => $"{(int)System.Math.Round(frames * 1000 / 60.0)} ms",
     };
 
     public static int NextDelay(int frames, int dir = 1)
@@ -80,7 +80,7 @@ internal static class SettingLabels
             Lockstep.TeamTiming.Modes.None => "You time your own hits and blocks.\nCombos are timed together",
             _ => "Everyone can time every hit and block",
         },
-        InputDelay => "Each press waits a moment so every PC stays in step.\nAuto follows the ping. Low 50, Medium 85, High 135 ms",
+        InputDelay => "Each press waits a moment so every PC stays in step.\nAuto follows the ping. Low 35, Medium 85, High 135 ms",
         StatusBar => "The players at the top left during play.\nAdvanced adds ping and sync details",
         TimingMeter => "How early or late each press was\nfor timed hits and blocks",
         _ => null,

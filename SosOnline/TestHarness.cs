@@ -1007,8 +1007,9 @@ internal static class TestHarness
         if (Args.TryGetValue("spritedump", out var sd) && sd.Split(',').Contains(frame.ToString())) DumpSprites(frame);
         // --sosonline-turncmd=F:1|2,…: the host takes over (1) or passes (2) the current battle turn on frame F.
         // --sosonline-removeat=F:SLOT: the host removes that slot's player on frame F.
+        // --sosonline-delayat=F:D,…: the host changes Input Delay to D frames on frame F, as from its pause screen.
         foreach (var (key, act) in new (string, Action<int>)[]
-                 { ("turncmd", v => Session.Instance.TurnCommand((byte)v)), ("removeat", v => Session.Instance.RemovePlayer(v)) })
+                 { ("turncmd", v => Session.Instance.TurnCommand((byte)v)), ("removeat", v => Session.Instance.RemovePlayer(v)), ("delayat", v => Session.Instance.SetInputDelay(v)) })
             if (Args.TryGetValue(key, out var list))
                 foreach (var item in list.Split(','))
                 {

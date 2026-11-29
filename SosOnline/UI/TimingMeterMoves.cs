@@ -22,7 +22,8 @@ namespace SosOnline.UI;
 ///    throw) is compared with the frame the ball reached full size. The verdict is the state's
 ///    <c>playerQTEResult</c>: SuccessPerfect for releases 8 and 14 frames after full size, FailDidNoPress for
 ///    one before it and ones 35 and 40 frames after.
-/// Display only: reads the game's own decisions, changes nothing. Neither move is compensated for input delay yet.
+/// Display only: reads the game's own decisions, changes nothing. Delay compensation for these moves runs in
+/// <see cref="TimingCompensationMoves"/>.
 /// </summary>
 internal static class TimingMeterMoves
 {
@@ -118,16 +119,30 @@ internal static class TimingMeterMoves
             // The game's verdict: SuccessPerfect for a release soon after full size (+8, +14 frames),
             // FailDidNoPress for an early one (-19) and a late one (+35, +40).
             bool success = result.IsSuccess();
-            // Let go on this frame, or held on and thrown by the game.
+            // Let go on this frame, rescued from an in-flight release, or held on and thrown by the game.
             int number = TimingMeter.NumberOf(__instance.sunboy?.Player);
-            bool released = number > 0 && TimingMeter.ReleasedAt(number, now);
+            bool released;
+            int inputFrame;
+            if (TimingCompensationMoves.ConsumeSunballMeterRelease(out int rescuedNum, out int rescuedOrigin) && (rescuedNum == number || number <= 0))
+            {
+                if (number <= 0) number = rescuedNum;
+                released = true;
+                inputFrame = rescuedOrigin;
+            }
+            else
+            {
+                released = number > 0 && TimingMeter.ReleasedAt(number, now);
+                inputFrame = released
+                    ? (Net.Session.Instance.Engine.Running ? Net.Session.Instance.Engine.OriginOf(now) : now)
+                    : now;
+            }
             if (Trace)
                 Plugin.Log.LogInfo($"[timingmeter] f{now} sunball thrown: levels {string.Join(",", LevelFrames.OrderBy(kv => kv.Key).Select(kv => $"{kv.Key}@f{kv.Value}"))} " +
                     $"max {max} full f{full} result={result.result} charge={__instance.sunballCharge:F3} step={__instance.currentChargeStepDuration:F3}/{__instance.chargeStepDuration:F3}/{__instance.qteFullChargeStepDuration:F3} " +
                     $"shootOnNext={__instance.shootOnNextChargeStep} chargeDuration={__instance.sunballChargeDuration:F3}");
             var grades = new List<TimingMeter.Grade>();
             if (number > 0) grades.Add(new TimingMeter.Grade(number, success, true));
-            TimingMeter.Report(TimingMeter.Kind.Sunball, full, float.NaN, float.NaN, grades, inputNumber: number, inputFrame: released ? now - TimingMeter.Delay : now, heldTooLong: !released);
+            TimingMeter.Report(TimingMeter.Kind.Sunball, full, float.NaN, float.NaN, grades, inputNumber: number, inputFrame: inputFrame, heldTooLong: !released);
         }
         catch (Exception e) { Plugin.Log.LogWarning($"[timingmeter] sunball: {e.Message}"); }
     }

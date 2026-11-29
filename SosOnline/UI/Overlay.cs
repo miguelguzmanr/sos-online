@@ -170,8 +170,8 @@ internal static class Overlay
 
         var row = new Rect(_area.x + Pad, _y, _area.width - 2 * Pad, Line);
         GUI.Label(new Rect(row.x, row.y + 3, 240, Line), $"Input delay: {(s.ConfiguredDelay == 0 ? "auto" : s.ConfiguredDelay + " frames")}", _small);
-        if (GUI.Button(new Rect(row.xMax - 90, row.y, 40, Line - 2), "-")) s.ConfiguredDelay = Math.Max(0, s.ConfiguredDelay - 1);
-        if (GUI.Button(new Rect(row.xMax - 45, row.y, 40, Line - 2), "+")) s.ConfiguredDelay = Math.Min(20, s.ConfiguredDelay + 1);
+        if (GUI.Button(new Rect(row.xMax - 90, row.y, 40, Line - 2), "-")) s.SetInputDelay(Math.Max(0, s.ConfiguredDelay - 1));
+        if (GUI.Button(new Rect(row.xMax - 45, row.y, 40, Line - 2), "+")) s.SetInputDelay(Math.Min(15, s.ConfiguredDelay + 1));
         _y += Line + 4;
 
         if (s.Phase == Phase.AwaitingReady)
