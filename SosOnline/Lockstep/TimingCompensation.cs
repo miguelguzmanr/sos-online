@@ -54,6 +54,7 @@ internal static class TimingCompensation
         for (int i = 0; i < _consumedBlockOrigin.Length; i++) _consumedBlockOrigin[i] = float.NaN;
         LastImpactFrame.Clear();
         TimingCompensationMoves.Reset();
+        TimingCompensationDlc.Reset();
     }
 
     public static void Install(Harmony harmony)
@@ -65,6 +66,7 @@ internal static class TimingCompensation
         Patch(harmony, typeof(TimeQTEHandler), nameof(TimeQTEHandler.IUpdatableUpdate), nameof(QteUpdatePrefix), prefix: true);
         Patch(harmony, typeof(TimeQTEHandler), nameof(TimeQTEHandler.GetQTEResult), nameof(QteTimePrefix), prefix: true);
         TimingCompensationMoves.Install(harmony);
+        TimingCompensationDlc.Install(harmony);
     }
 
     private static void Patch(Harmony harmony, Type type, string method, string patch, bool prefix)
@@ -168,14 +170,34 @@ internal static class TimingCompensation
     {
         var list = result?.results;
         if (list == null || allowed == null) return;
+        var entries = new List<(Player owner, EQTEResult verdict)>(list.Count);
+        bool changed = false;
         for (int i = 0; i < list.Count; i++)
         {
             var entry = list[i];
-            if (entry == null || entry.owner == null) continue;
-            int slot = Game.GameBridge.SlotOf(entry.owner);
-            if (slot < 0 || allowed.Contains(slot) || entry.result == EQTEResult.FailDidNoPress) continue;
-            Plugin.Log.LogInfo($"[timing] {what} f{Engine.AppliedFrame}: P{slot + 1}'s {entry.result} doesn't count (Team Timing)");
-            list[i] = new QTEResult(entry.owner, EQTEResult.FailDidNoPress);
+            if (entry == null) continue;
+            var owner = entry.owner;
+            var verdict = entry.result;
+            if (owner != null)
+            {
+                int slot = Game.GameBridge.SlotOf(owner);
+                if (slot >= 0 && !allowed.Contains(slot) && verdict != EQTEResult.FailDidNoPress)
+                {
+                    Plugin.Log.LogInfo($"[timing] {what} f{Engine.AppliedFrame}: P{slot + 1}'s {verdict} doesn't count (Team Timing)");
+                    verdict = EQTEResult.FailDidNoPress;
+                    changed = true;
+                }
+            }
+            entries.Add((owner, verdict));
+        }
+        if (changed)
+        {
+            // Never assign via list[i] = new QTEResult(...): QTEResult is a non-blittable Il2CppSystem.ValueType, so
+            // generic List<T>.set_Item passes the boxed object header without unboxing and corrupts the struct entry.
+            // TeamQTEResult.AddResult unboxes properly and keeps result.qteId intact.
+            list.Clear();
+            foreach (var (owner, verdict) in entries)
+                result.AddResult(new QTEResult(owner, verdict));
         }
         TeamTiming.NoteLimited(result, allowed);
     }
@@ -227,20 +249,38 @@ internal static class TimingCompensation
     /// <summary>
     /// Sets one player's verdict inside the game's own result. The result keeps its QTE id and every other player's
     /// entry: replacing it with a new pooled result dropped both, and the game crashed reading them in the Mooncradle
-    /// training battle (findings §17).
+    /// training battle (findings §17). Rebuilds <c>results</c> via <c>Clear()</c> + <c>AddResult</c> because generic
+    /// <c>List&lt;QTEResult&gt;.set_Item</c> fails to unbox <see cref="QTEResult"/> in Il2CppInterop.
     /// </summary>
     internal static void SetResult(TeamQTEResult result, Player p, EQTEResult verdict)
     {
-        var list = result.results;
-        if (list != null)
-            for (int i = 0; i < list.Count; i++)
+        var list = result?.results;
+        if (list == null) return;
+        var entries = new List<(Player owner, EQTEResult verdict)>(list.Count + 1);
+        bool replaced = false;
+        for (int i = 0; i < list.Count; i++)
+        {
+            var entry = list[i];
+            if (entry == null) continue;
+            var owner = entry.owner;
+            if (!replaced && owner != null && owner.id == p.id)
             {
-                var entry = list[i];
-                if (entry == null || entry.owner == null || entry.owner.id != p.id) continue;
-                list[i] = new QTEResult(p, verdict);
-                return;
+                entries.Add((p, verdict));
+                replaced = true;
             }
-        result.AddResult(new QTEResult(p, verdict));
+            else
+            {
+                entries.Add((owner, entry.result));
+            }
+        }
+        if (!replaced)
+        {
+            result.AddResult(new QTEResult(p, verdict));
+            return;
+        }
+        list.Clear();
+        foreach (var (owner, v) in entries)
+            result.AddResult(new QTEResult(owner, v));
     }
 
     public static int AttackRegrades;
@@ -505,7 +545,9 @@ internal static class TimingCompensation
 
             int now = Engine.AppliedFrame;
             int maxFrame = Engine.MaxPeekFrame;
-            for (int applied = now + 1; applied <= maxFrame; applied++)
+            // Include `now`: the game checks IsTooLate before GetInteractDown, so a press arriving on the timeout frame
+            // itself (made Delay frames earlier while the window was still open) would otherwise be dropped.
+            for (int applied = now; applied <= maxFrame; applied++)
             {
                 var snap = Engine.Peek(applied, channel);
                 if (snap == null) return true;
@@ -516,7 +558,7 @@ internal static class TimingCompensation
                 float originTimeToQTE = timeToQTE + (Time.time - tOrigin);
                 if (__instance.IsTooEarly(originTimeToQTE) || __instance.IsTooLate(originTimeToQTE)) continue;
 
-                Engine.Consume(applied, channel, interact);
+                if (applied > now) Engine.Consume(applied, channel, interact);
                 QTEResult res;
                 _reentrant = true;
                 try { res = __instance.GetQTEResult(originTimeToQTE); }

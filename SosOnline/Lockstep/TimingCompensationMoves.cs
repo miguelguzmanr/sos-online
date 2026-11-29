@@ -78,6 +78,7 @@ internal static class TimingCompensationMoves
         Patch(harmony, typeof(ReshanBasicAttack), nameof(ReshanBasicAttack.LateUpdate), nameof(ReshanLateUpdatePrefix), null);
         Patch(harmony, typeof(PotionKick), nameof(PotionKick.UpdateKicks), nameof(PotionKickUpdatePrefix), null);
         Patch(harmony, typeof(PotionKick), nameof(PotionKick.ProcessOutdatedPotions), nameof(PotionKickOutdatedPrefix), null);
+        Patch(harmony, typeof(PotionKick), nameof(PotionKick.KickPotion), nameof(PotionKickKickPrefix), null);
 
         var solsticeCoroutine = typeof(SuperSolsticeStrike)
             .GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic)
@@ -308,7 +309,7 @@ internal static class TimingCompensationMoves
     {
         usedFrame = -1;
         origin = -1;
-        for (int applied = now + 1; applied <= maxFrame; applied++)
+        for (int applied = now; applied <= maxFrame; applied++)
         {
             var snap = Engine.Peek(applied, channel);
             if (snap == null) return false;
@@ -356,7 +357,7 @@ internal static class TimingCompensationMoves
                 {
                     if (FindReshanInFlightPress(channel, interact, now, maxFrame, seqDur, lobHitTime, threshold, out int usedFrame, out int origin))
                     {
-                        Engine.Consume(usedFrame, channel, interact);
+                        if (usedFrame > now) Engine.Consume(usedFrame, channel, interact);
                         __instance.playerQTEResult = new QTEResult(mainPlayer, EQTEResult.SuccessPerfect);
                         // Throw now (sets directPotionThrown = true) so LateUpdate doesn't overwrite playerQTEResult with FailTooEarly.
                         __instance.ThrowDirectPotion();
@@ -384,7 +385,7 @@ internal static class TimingCompensationMoves
 
                     if (FindReshanInFlightPress(channel, interact, now, maxFrame, seqDur, lobHitTime, threshold, out int usedFrame, out int origin))
                     {
-                        Engine.Consume(usedFrame, channel, interact);
+                        if (usedFrame > now) Engine.Consume(usedFrame, channel, interact);
                         st.buttonPressed = true;
                         st.result = EQTEResult.SuccessPerfect;
                         states[i] = st;
@@ -404,7 +405,7 @@ internal static class TimingCompensationMoves
     {
         usedFrame = -1;
         origin = -1;
-        for (int applied = now + 1; applied <= maxFrame; applied++)
+        for (int applied = now; applied <= maxFrame; applied++)
         {
             var snap = Engine.Peek(applied, channel);
             if (snap == null) return false;
@@ -480,66 +481,19 @@ internal static class TimingCompensationMoves
             int interact = TimingCompensation.InteractIndex();
             if (interact < 0) return;
 
-            var allowed = TeamTiming.ForAttack();
-            var players = new List<Player>();
-            for (int slot = 0; slot < InputOverride.SlotCount; slot++)
-            {
-                if (allowed != null ? !allowed.Contains(slot) : !Game.GameBridge.IsPlaying(slot)) continue;
-                var p = Game.GameBridge.CoopPlayer(slot)?.Player;
-                if (p != null && InputOverride.ChannelOf(p) >= 0 && !players.Any(x => x.id == p.id)) players.Add(p);
-            }
-            if (players.Count == 0 && __instance.serai?.Player is { } sp && InputOverride.ChannelOf(sp) >= 0) players.Add(sp);
+            var players = CollectPotionKickPlayers(__instance);
             if (players.Count == 0) return;
 
             float kickDur = __instance.seraiKickState != null ? __instance.seraiKickState.GetKickDuration() : 0.133f;
             int now = Engine.AppliedFrame;
             int maxFrame = Engine.MaxPeekFrame;
-            var qteMap = __instance.qteResultsByPotion;
             bool rescuedAny = false;
 
             foreach (var potion in outdated)
             {
-                if (!_potionInRangeFrames.TryGetValue(potion.Pointer, out var frames) || frames.Count == 0)
-                {
-                    _potionInRangeFrames.Remove(potion.Pointer);
-                    continue;
-                }
-
-                bool rescuedPotion = false;
-                foreach (var player in players)
-                {
-                    if (__instance.PlayerHasKickedPotion(potion, player)) continue;
-                    int channel = InputOverride.ChannelOf(player);
-                    for (int applied = now + 1; applied <= maxFrame; applied++)
-                    {
-                        var snap = Engine.Peek(applied, channel);
-                        if (snap == null) return;
-                        if ((snap.Bits[interact] & ActionBits.ButtonDown) == 0) continue;
-                        int origin = Engine.OriginOf(applied);
-                        float tOrigin = Engine.TimeAt(origin);
-                        if (float.IsNaN(tOrigin)) continue;
-
-                        bool hitWindow = false;
-                        for (int k = 0; k < frames.Count; k++)
-                        {
-                            int f = frames[k];
-                            if (f < origin) continue;
-                            float tf = Engine.TimeAt(f);
-                            if (!float.IsNaN(tf) && tf - tOrigin <= kickDur) { hitWindow = true; break; }
-                        }
-                        if (!hitWindow) continue;
-
-                        Engine.Consume(applied, channel, interact);
-                        if (qteMap != null && qteMap.ContainsKey(potion))
-                            TimingCompensation.SetResult(qteMap[potion], player, EQTEResult.SuccessPerfect);
-                        rescuedPotion = true;
-                        rescuedAny = true;
-                        PotionKickUpgrades++;
-                        Plugin.Log.LogInfo($"[timing] potion-kick f{now} player {player.id}: rescued kick (press f{applied}, origin f{origin})");
-                        break;
-                    }
-                }
-                if (rescuedPotion) _potionInRangeFrames.Remove(potion.Pointer);
+                if (RescuePotionPlayers(__instance, potion, players, interact, kickDur, now, maxFrame, "outdated"))
+                    rescuedAny = true;
+                _potionInRangeFrames.Remove(potion.Pointer);
             }
 
             if (rescuedAny)
@@ -552,6 +506,88 @@ internal static class TimingCompensationMoves
         {
             Plugin.Log.LogError($"[timing] potion kick compensation failed: {e}");
         }
+    }
+
+    /// <summary>
+    /// When one player kicks a potion, it launches toward the enemy immediately and leaves kick range before other
+    /// co-op players' in-flight presses arrive. Rescue those in-flight presses so co-op players still earn the team bonus.
+    /// </summary>
+    private static void PotionKickKickPrefix(PotionKick __instance, Projectile __0)
+    {
+        if (!Active || !NativeCode.Is<PotionKick>(__instance) || __0 == null) return;
+        try
+        {
+            if (__instance.kickedPotions != null && __instance.kickedPotions.Contains(__0)) return;
+            if (!_potionInRangeFrames.ContainsKey(__0.Pointer)) return;
+
+            int interact = TimingCompensation.InteractIndex();
+            if (interact < 0) return;
+            var players = CollectPotionKickPlayers(__instance);
+            if (players.Count <= 1) { _potionInRangeFrames.Remove(__0.Pointer); return; }
+
+            float kickDur = __instance.seraiKickState != null ? __instance.seraiKickState.GetKickDuration() : 0.133f;
+            RescuePotionPlayers(__instance, __0, players, interact, kickDur, Engine.AppliedFrame, Engine.MaxPeekFrame, "co-op bonus");
+            _potionInRangeFrames.Remove(__0.Pointer);
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.LogError($"[timing] potion kick co-op compensation failed: {e}");
+        }
+    }
+
+    private static List<Player> CollectPotionKickPlayers(PotionKick move)
+    {
+        var allowed = TeamTiming.ForAttack();
+        var players = new List<Player>();
+        for (int slot = 0; slot < InputOverride.SlotCount; slot++)
+        {
+            if (allowed != null ? !allowed.Contains(slot) : !Game.GameBridge.IsPlaying(slot)) continue;
+            var p = Game.GameBridge.CoopPlayer(slot)?.Player;
+            if (p != null && InputOverride.ChannelOf(p) >= 0 && !players.Any(x => x.id == p.id)) players.Add(p);
+        }
+        if (players.Count == 0 && move.serai?.Player is { } sp && InputOverride.ChannelOf(sp) >= 0) players.Add(sp);
+        return players;
+    }
+
+    private static bool RescuePotionPlayers(PotionKick move, Projectile potion, List<Player> players, int interact, float kickDur, int now, int maxFrame, string reason)
+    {
+        if (!_potionInRangeFrames.TryGetValue(potion.Pointer, out var frames) || frames.Count == 0) return false;
+        var qteMap = move.qteResultsByPotion;
+        bool rescued = false;
+
+        foreach (var player in players)
+        {
+            if (move.PlayerHasKickedPotion(potion, player)) continue;
+            int channel = InputOverride.ChannelOf(player);
+            for (int applied = now; applied <= maxFrame; applied++)
+            {
+                var snap = Engine.Peek(applied, channel);
+                if (snap == null) return rescued;
+                if ((snap.Bits[interact] & ActionBits.ButtonDown) == 0) continue;
+                int origin = Engine.OriginOf(applied);
+                float tOrigin = Engine.TimeAt(origin);
+                if (float.IsNaN(tOrigin)) continue;
+
+                bool hitWindow = false;
+                for (int k = 0; k < frames.Count; k++)
+                {
+                    int f = frames[k];
+                    if (f < origin) continue;
+                    float tf = Engine.TimeAt(f);
+                    if (!float.IsNaN(tf) && tf - tOrigin <= kickDur) { hitWindow = true; break; }
+                }
+                if (!hitWindow) continue;
+
+                if (applied > now) Engine.Consume(applied, channel, interact);
+                if (qteMap != null && qteMap.ContainsKey(potion))
+                    TimingCompensation.SetResult(qteMap[potion], player, EQTEResult.SuccessPerfect);
+                rescued = true;
+                PotionKickUpgrades++;
+                Plugin.Log.LogInfo($"[timing] potion-kick f{now} player {player.id}: rescued {reason} (press f{applied}, origin f{origin})");
+                break;
+            }
+        }
+        return rescued;
     }
 
     // ---------------------------------------------------------------- Super Solstice Strike
@@ -603,7 +639,7 @@ internal static class TimingCompensationMoves
             float step = GameClock.Step;
             int maxFrame = Engine.MaxPeekFrame;
 
-            for (int applied = now + 1; applied <= maxFrame; applied++)
+            for (int applied = now; applied <= maxFrame; applied++)
             {
                 var snap = Engine.Peek(applied, channel);
                 if (snap == null) return;
@@ -614,7 +650,7 @@ internal static class TimingCompensationMoves
                 float originUnscaled = unscaledNow - (now - origin) * step;
                 if (originUnscaled < nextAllowedOriginUnscaled) continue;
 
-                Engine.Consume(applied, channel, interact);
+                if (applied > now) Engine.Consume(applied, channel, interact);
                 nextAllowedOriginUnscaled = originUnscaled + cooldown;
 
                 int animId = __instance._nextAnimId_5__3;
