@@ -160,7 +160,10 @@ internal static class GameNoticeName
             if (string.IsNullOrEmpty(name)) { Plugin.Log.LogInfo($"[notice] game notice for slot {slot}: no name"); return; }
             var text = __instance.GetComponentInChildren<TextMeshProUGUI>(true);
             if (text == null) return;
-            name = PlayerNames.Shorten(name, 12);
+            // As drawn: the check for the name already in front compares with what was put there. Comparing with the
+            // raw name ("Player@27101", the '@' not drawable) never matched and added it again every frame.
+            name = GameUi.Drawable(PlayerNames.Shorten(name, 12), true);
+            if (string.IsNullOrWhiteSpace(name)) return;
             _named.Add((__instance, text, name));
             Apply(text, name);
         }
@@ -171,7 +174,7 @@ internal static class GameNoticeName
     {
         string current = text.text ?? "";
         if (current.StartsWith(name + " ")) return;
-        text.text = GameUi.Drawable(name, true) + " " + current;
+        text.text = name + " " + current;
     }
 
     /// <summary>Keeps the name in front if the game sets the text again; forgets notices that closed.</summary>
