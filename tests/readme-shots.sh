@@ -2,7 +2,7 @@
 # Screenshots for the README, from loopback test sessions at 1280x720 with test player names.
 # Every instance takes screenshots on fixed frames; `tests/readme-shots.sh picks` then copies the README's picks
 # to docs/screenshots. Output: BepInEx/SosOnline/readme/<run>-shot-<port>-<frame>.png in the game folder. About 12 minutes.
-# Usage: tests/readme-shots.sh [run...]   runs: online party dropin assign battle pause turns timing meter resync (default: all)
+# Usage: tests/readme-shots.sh [run...]   runs: online party dropin assign battle pause turns timing meter meterall resync (default: all)
 # Close the game first. Tests play from sandbox copies of the saves (--sosonline-start / --sosonline-play).
 cd "$(dirname "$0")/.." || exit 1
 . tests/game-dir.sh; . tests/launch.sh; O="$GAME/BepInEx/SosOnline"; OUT="$O/readme"; mkdir -p "$OUT"
@@ -81,6 +81,12 @@ tests/session.sh 27100 "--sosonline-start=0 --sosonline-guests=1 --sosonline-see
 waitgames; keep meter
 }
 
+meterall() { # The Timing Meter with three players pressing for every hit: Alex 3 frames late, Sam 1, Robin 8.
+M="--sosonline-delay=4 --sosonline-encounter=1500 --sosonline-timingmeter --sosonline-lag=20 --sosonline-jitter=10 --sosonline-quit=2600 --sosonline-shots=$(every10 1700 2550)"
+tests/session.sh 27100 "--sosonline-start=0 --sosonline-guests=2 --sosonline-seed=777 --sosonline-teamtiming=original --sosonline-bot --sosonline-botall --sosonline-botoffset=3 --sosonline-script=$S/host-walk.txt ${names[0]} $M"   "--sosonline-bot --sosonline-botall --sosonline-botoffset=1 --sosonline-botphase=15 --sosonline-script=$S/guest-join-walk.txt ${names[1]} $M" 4   "--sosonline-bot --sosonline-botall --sosonline-botoffset=8 --sosonline-botphase=30 --sosonline-script=$S/guest-join-walk.txt ${names[2]} $M" 4
+waitgames; keep meterall
+}
+
 resync() { # Out of sync: Sam's game diverges at 1500 and rejoins by replay.
 R="--sosonline-delay=3 --sosonline-quit=2400 --sosonline-shots=$(every 1450 2350)"
 tests/session.sh 27100 "--sosonline-dropinanywhere --sosonline-start=0 --sosonline-guests=1 --sosonline-seed=777 --sosonline-script=$S/host-walk.txt ${names[0]} $R" \
@@ -111,6 +117,7 @@ crop timing-shot-27100-001790.png 1080 470 200 110 timing-host.png    # Team Tim
 crop timing-shot-27100-001990.png 1080 470 200 110 timing-friend.png  # Sam's attack, only P2's row
 pick meter-shot-27100-001900.png meter-host.png          # Timing Meter: Alex's hit, 50 ms late
 pick meter-shot-27101-002150.png meter-friend.png        # Sam's hit, 17 ms late, on Sam's PC
+pick meterall-shot-27100-001900.png meter-all.png        # three players press for one hit
 pick party-shot-27100-001300.png three-players.png
 pick dropin-shot-27100-001350.png two-players.png
 }
@@ -118,6 +125,6 @@ pick dropin-shot-27100-001350.png two-players.png
 
 bash tests/display-prefs.sh save
 clean
-for run in ${@:-online party dropin assign battle pause turns timing meter resync}; do echo "run $run"; "$run"; done
+for run in ${@:-online party dropin assign battle pause turns timing meter meterall resync}; do echo "run $run"; "$run"; done
 bash tests/display-prefs.sh restore
 ls "$OUT" | grep -c png

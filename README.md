@@ -68,6 +68,8 @@ Mod Settings → **Timing Meter** (also the pause screen's Options) shows after 
 | Alex's hit, 50 ms late | Sam's hit, 17 ms late, on Sam's PC |
 |---|---|
 | ![Timing meter: P1 50 ms late](docs/screenshots/meter-host.png) | ![Timing meter: P2 17 ms late](docs/screenshots/meter-friend.png) |
+| **Everyone presses for the same hit** | |
+| ![Timing meter: three players, one hit, one row each](docs/screenshots/meter-all.png) | |
 
 ### Joining a game in progress
 
