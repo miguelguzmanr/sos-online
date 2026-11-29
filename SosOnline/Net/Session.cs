@@ -92,6 +92,7 @@ internal sealed partial class Session
         public int L, Seq, Total;
         public PartySpawn Party;
         public List<int> Playing;
+        public EncounterPlayers Encounter;
         public bool Held, Live, Ff;
         /// <summary>The physics phase was lined up on the last held frame before L.</summary>
         public bool Aligned;
@@ -2004,6 +2005,7 @@ internal sealed partial class Session
                 // The game re-forms the followers around the leader as the level starts; put them back after it.
                 var spawn = _reloadSpawn;
                 _reloadSpawn = null;
+                GameBridge.ClearBattleLeftovers(frame);
                 Engine.Schedule(frame + 2, () => Plugin.Log.LogInfo($"[dropin] f{frame + 2} restored positions: {GameBridge.RestoreParty(spawn)}"));
             }
         });
@@ -2892,6 +2894,9 @@ internal sealed partial class Session
         // theirs while a joiner starts without them. Every PC lets them all leave, and each guest joins again through
         // synced input once the load is released.
         for (int s = 1; s < InputOverride.SlotCount; s++) GameBridge.MakeLeave(s);
+        // The battle-turn order survives it too, and a joiner's is its own (findings §25): every PC starts from the
+        // game's fresh state, and the guests' joins fill it in the same order everywhere.
+        EncounterPlayers.Fresh.Apply(frame, "reload in place");
         if (LocalSlot > 0)
         {
             _autoJoin = true;
@@ -3047,6 +3052,7 @@ internal sealed partial class Session
         _area.WriteRoster(w);
         WriteDlc(w, DlcGate.Session?.OrderBy(i => i).ToList() ?? new List<int>());
         WriteRules(w);
+        (_area.Encounter ?? EncounterPlayers.Fresh).Write(w);
         Send(peer.Id, ms, true);
 
         int blocks = 0;
@@ -3126,6 +3132,7 @@ internal sealed partial class Session
         var dlc = ReadDlc(r);
         bool ownTurns = r.ReadBoolean();
         r.ReadByte(); // the session's Team Timing now; the replay starts from the one at L (timingAtEntry)
+        var encounter = EncounterPlayers.Read(r);
         if (Phase == Phase.Running) return;
         BattleTurns.SetRule(ownTurns);
         TeamTiming.SetRule(timingAtEntry);
@@ -3180,7 +3187,7 @@ internal sealed partial class Session
             ScheduleLevelUpRelease(frame);
             Plugin.Log.LogInfo($"[catchup] replaying a level-up start at f{frame}");
         }
-        _catchUp = new CatchUpState { L = L, Seq = seq, Party = party, Playing = playing, Since = Now, Total = live - L };
+        _catchUp = new CatchUpState { L = L, Seq = seq, Party = party, Playing = playing, Encounter = encounter, Since = Now, Total = live - L };
         // Loading steps of levels loaded during play since L run on the frames the session ran them on.
         foreach (var (frame, key, timeBase) in additive)
         {
@@ -3206,6 +3213,19 @@ internal sealed partial class Session
     private void CatchUpEntry(int frame)
     {
         string moved = GameBridge.RestoreParty(_catchUp.Party);
+        GameBridge.ClearBattleLeftovers(frame);
+        // The roster as it was on the host at the entry. Co-op players aren't in the save, so a guest that re-syncs
+        // still has its own from before the reload: players the host didn't have at the entry leave here, and the
+        // replayed Join presses bring them back on the frames they joined on the host.
+        var left = new List<int>();
+        for (int s = 1; s < InputOverride.SlotCount; s++)
+        {
+            if (_catchUp.Playing.Contains(s) || !GameBridge.IsPlaying(s)) continue;
+            GameBridge.MakeLeave(s);
+            left.Add(s);
+        }
+        if (left.Count > 0)
+            Plugin.Log.LogInfo($"[catchup] f{frame} entry: {string.Join(",", left.Select(s => $"P{s + 1}"))} not playing at the entry on the host: left");
         foreach (int s in _catchUp.Playing)
         {
             var p = GameBridge.CoopPlayer(s);
@@ -3213,6 +3233,8 @@ internal sealed partial class Session
             catch (Exception e) { Plugin.Log.LogWarning($"[catchup] Join P{s + 1} failed: {e.Message}"); }
         }
         Plugin.Log.LogInfo($"[catchup] f{frame} entry: positions {moved}; co-op players {string.Join(",", _catchUp.Playing.Select(s => $"P{s + 1}={GameBridge.IsPlaying(s)}"))}");
+        // The battle-turn order isn't in the save either, and this PC's is its own (findings §25): start from the host's.
+        _catchUp.Encounter.Apply(frame, "catch-up entry");
     }
 
     /// <summary>Joiner, every frame: fast-forward while behind; tell the host once this PC runs with the session.</summary>

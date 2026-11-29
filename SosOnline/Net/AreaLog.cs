@@ -33,6 +33,8 @@ internal sealed class AreaLog
     public int[] PlayerIndex { get; private set; }
     public bool[] Occupied { get; private set; }
     public List<int> Playing { get; private set; }
+    /// <summary>The game's battle-turn order at the entry (not in the save).</summary>
+    public EncounterPlayers Encounter { get; private set; }
 
     /// <summary>The autosave and the save index as written on frame L (later autosaves overwrite the slot).</summary>
     public List<(string name, byte[] data)> SaveFiles { get; } = new();
@@ -225,7 +227,8 @@ internal sealed class AreaLog
             log.Occupied[s] = engine.InSessionAt(s, frame);
             if (s > 0 && GameBridge.IsPlaying(s)) log.Playing.Add(s);
         }
-        Plugin.Log.LogInfo($"[catchup] f{frame} area entry: autosave slot {slot}, clock {log.ClockBase:R}, playing {string.Join(",", log.Playing.Select(s => $"P{s + 1}"))}, party {log.Party}");
+        log.Encounter = EncounterPlayers.Capture();
+        Plugin.Log.LogInfo($"[catchup] f{frame} area entry: autosave slot {slot}, clock {log.ClockBase:R}, playing {string.Join(",", log.Playing.Select(s => $"P{s + 1}"))}, battle players {log.Encounter}, party {log.Party}");
         return true;
     }
 

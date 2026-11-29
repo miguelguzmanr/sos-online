@@ -418,6 +418,45 @@ internal static class GameBridge
     }
 
     /// <summary>
+    /// After an in-place reload (findings §25): closes battle menus left open and drops a UI selection that is
+    /// no longer active. A load runs asynchronously, so a PC that reloads mid-battle kept playing that battle behind
+    /// the transition and could open a command menu; the menu is pooled UI that the load doesn't destroy. In a replay
+    /// it was still up when the next battle opened its own, and the logged Confirm didn't reach the new one.
+    /// </summary>
+    public static void ClearBattleLeftovers(int frame)
+    {
+        int hidden = 0;
+        string dropped = null;
+        try
+        {
+            var ui = Manager<UIManager>.instance;
+            foreach (var m in UnityEngine.Object.FindObjectsOfType<CombatActionSelector>())
+            {
+                if (m == null || !m.gameObject.activeInHierarchy) continue;
+                // The game's own close of a view: back to its pool, so the next battle opens it anew.
+                if (ui != null) ui.PoolScreen(m, false); else m.gameObject.SetActive(false);
+                hidden++;
+            }
+            foreach (var t in UnityEngine.Object.FindObjectsOfType<CombatTargetSelectionScreen>())
+            {
+                if (t == null || !t.gameObject.activeInHierarchy || ui == null) continue;
+                ui.PoolScreen(t, false);
+                hidden++;
+            }
+            var es = UnityEngine.EventSystems.EventSystem.current;
+            var sel = es?.currentSelectedGameObject;
+            if (sel != null && !sel.activeInHierarchy)
+            {
+                dropped = sel.name;
+                es.SetSelectedGameObject(null);
+            }
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[reload] f{frame} clearing battle menus: {e.Message}"); }
+        if (hidden > 0 || dropped != null)
+            Plugin.Log.LogInfo($"[reload] f{frame} hid {hidden} battle menu(s) left from before the reload{(dropped != null ? $", dropped UI selection {dropped}" : "")}");
+    }
+
+    /// <summary>
     /// Closes any open modal menus and clears local PauseManager state so an in-place reload (or resync wait) does
     /// not carry a stale paused flag across LevelManager.LoadLevel into the synced session.
     /// </summary>
