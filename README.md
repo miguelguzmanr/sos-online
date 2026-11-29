@@ -61,6 +61,14 @@ In the game anyone can press for any timed hit or block, and the best press coun
 |---|---|
 | ![Timed-hit panel with only P1's row](docs/screenshots/timing-host.png) | ![Timed-hit panel with only P2's row](docs/screenshots/timing-friend.png) |
 
+### Timing meter
+
+Mod Settings → **Timing Meter** (also the pause screen's Options) shows after every timed hit and block how early or late each player pressed, on a bar with the timing window. Online it also says how long your game waited for the others. Off by default, and only on your PC.
+
+| Alex's hit, 50 ms late | Sam's hit, 17 ms late, on Sam's PC |
+|---|---|
+| ![Timing meter: P1 50 ms late](docs/screenshots/meter-host.png) | ![Timing meter: P2 17 ms late](docs/screenshots/meter-friend.png) |
+
 ### Joining a game in progress
 
 A friend can join while you play. Once the host lets them in, they join at the next area entry: everyone holds still for a moment while their game loads, then they take a party member.

@@ -2,7 +2,7 @@
 # Screenshots for the README, from loopback test sessions at 1280x720 with test player names.
 # Every instance takes screenshots on fixed frames; `tests/readme-shots.sh picks` then copies the README's picks
 # to docs/screenshots. Output: BepInEx/SosOnline/readme/<run>-shot-<port>-<frame>.png in the game folder. About 12 minutes.
-# Usage: tests/readme-shots.sh [run...]   runs: online party dropin assign battle pause turns timing resync (default: all)
+# Usage: tests/readme-shots.sh [run...]   runs: online party dropin assign battle pause turns timing meter resync (default: all)
 # Close the game first. Tests play from sandbox copies of the saves (--sosonline-start / --sosonline-play).
 cd "$(dirname "$0")/.." || exit 1
 . tests/game-dir.sh; . tests/launch.sh; O="$GAME/BepInEx/SosOnline"; OUT="$O/readme"; mkdir -p "$OUT"
@@ -75,6 +75,12 @@ tests/session.sh 27100 "--sosonline-start=0 --sosonline-guests=1 --sosonline-see
 waitgames; keep timing
 }
 
+meter() { # The Timing Meter on both PCs: Alex's bot times hits 3 frames late, Sam's blocks; Original Team Timing.
+M="--sosonline-delay=4 --sosonline-encounter=1500 --sosonline-timingmeter --sosonline-lag=20 --sosonline-jitter=10 --sosonline-quit=3400 --sosonline-shots=$(every10 1700 3350)"
+tests/session.sh 27100 "--sosonline-start=0 --sosonline-guests=1 --sosonline-seed=777 --sosonline-teamtiming=original --sosonline-bot --sosonline-botoffset=3 --sosonline-script=$S/host-walk.txt ${names[0]} $M"   "--sosonline-bot --sosonline-botblock=86 --sosonline-botphase=22 --sosonline-script=$S/guest-join-walk.txt ${names[1]} $M" 4
+waitgames; keep meter
+}
+
 resync() { # Out of sync: Sam's game diverges at 1500 and rejoins by replay.
 R="--sosonline-delay=3 --sosonline-quit=2400 --sosonline-shots=$(every 1450 2350)"
 tests/session.sh 27100 "--sosonline-dropinanywhere --sosonline-start=0 --sosonline-guests=1 --sosonline-seed=777 --sosonline-script=$S/host-walk.txt ${names[0]} $R" \
@@ -103,6 +109,8 @@ pick pause-shot-27102-003240.png join-joined.png
 pick assign-shot-27100-001750.png assign-players.png
 crop timing-shot-27100-001790.png 1080 470 200 110 timing-host.png    # Team Timing None: Alex's attack, only P1's row
 crop timing-shot-27100-001990.png 1080 470 200 110 timing-friend.png  # Sam's attack, only P2's row
+pick meter-shot-27100-001900.png meter-host.png          # Timing Meter: Alex's hit, 50 ms late
+pick meter-shot-27101-002150.png meter-friend.png        # Sam's hit, 17 ms late, on Sam's PC
 pick party-shot-27100-001300.png three-players.png
 pick dropin-shot-27100-001350.png two-players.png
 }
@@ -110,6 +118,6 @@ pick dropin-shot-27100-001350.png two-players.png
 
 bash tests/display-prefs.sh save
 clean
-for run in ${@:-online party dropin assign battle pause turns timing resync}; do echo "run $run"; "$run"; done
+for run in ${@:-online party dropin assign battle pause turns timing meter resync}; do echo "run $run"; "$run"; done
 bash tests/display-prefs.sh restore
 ls "$OUT" | grep -c png
