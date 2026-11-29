@@ -19,21 +19,34 @@ internal static class RewiredUpdatePatch
     }
 }
 
-/// <summary>Logs the game's controller rumble during a session: which player it is for.</summary>
+/// <summary>
+/// The game's controller rumble: logged during a test session (which player it is for), and never run in a
+/// background test instance. Its pads are only disabled there, and the game still rumbled them: the same physical pad
+/// the player holds for the visible instance (RumbleAllControllers, e.g. at a game over, reaches every pad on the PC).
+/// </summary>
 [HarmonyPatch]
 internal static class RumbleLog
 {
     private static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
     {
         foreach (var m in typeof(InputManager).GetMethods())
-            if (m.Name == nameof(InputManager.RumbleController) && !NativeCode.IsFolded(m)) yield return m;
+            if (m.Name is nameof(InputManager.RumbleController) or nameof(InputManager.RumbleAllControllers)
+                    or nameof(InputManager.StopRumbleController) or nameof(InputManager.StopRumbleAllControllers)
+                && !NativeCode.IsFolded(m))
+                yield return m;
     }
 
-    private static void Prefix(InputManager __instance, Player __0)
+    private static bool Prefix(InputManager __instance, System.Reflection.MethodBase __originalMethod, object[] __args)
     {
-        if (!InputOverride.Active || !TestHarness.HasArgs || !NativeCode.Is<InputManager>(__instance)) return;
-        int slot = GameBridge.SlotOf(__0);
-        Plugin.Log.LogInfo($"[rumble] f{Session.Instance.Engine.AppliedFrame} for player {__0?.id} (slot {slot}, this PC's slot {Session.Instance.LocalSlot}, joysticks {__0?.controllers.joystickCount})");
+        if (!NativeCode.Is<InputManager>(__instance)) return true;
+        if (BackgroundRun.On) return false;
+        if (!InputOverride.Active || !TestHarness.HasArgs || __originalMethod.Name.StartsWith("Stop")) return true;
+        var player = __args.Length > 0 ? __args[0] as Player : null;
+        if (player == null)
+            Plugin.Log.LogInfo($"[rumble] f{Session.Instance.Engine.AppliedFrame} every pad on this PC");
+        else
+            Plugin.Log.LogInfo($"[rumble] f{Session.Instance.Engine.AppliedFrame} for player {player.id} (slot {GameBridge.SlotOf(player)}, this PC's slot {Session.Instance.LocalSlot}, joysticks {player.controllers.joystickCount})");
+        return true;
     }
 }
 
