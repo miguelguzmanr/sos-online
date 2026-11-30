@@ -145,8 +145,33 @@ internal static class GameBridge
         saves.LoadSaveSlotAndSetLastIndex(slot);
         var title = FindTitleScreen();
         if (title == null) { Plugin.Log.LogError("Title screen not active"); return false; }
+        // The game's Continue waits a moment before loading; its Load Game loads at once. Co-op starts from a save
+        // chosen on the Load Game screen, so it loads at once too, on every PC.
+        _skipContinueWait = true;
         title.OnContinue();
         return true;
+    }
+
+    private static bool _skipContinueWait, _inContinue;
+
+    /// <summary>The Continue coroutine's own steps: only its wait is shortened.</summary>
+    [HarmonyLib.HarmonyPatch(typeof(TitleScreen._WaitAndContinueGame_d__54), nameof(TitleScreen._WaitAndContinueGame_d__54.MoveNext))]
+    private static class P_ContinueStep
+    {
+        private static void Prefix() => _inContinue = true;
+        private static void Postfix() => _inContinue = false;
+    }
+
+    [HarmonyLib.HarmonyPatch(typeof(CoroutineUtil), nameof(CoroutineUtil.WaitForSeconds))]
+    private static class P_ContinueWait
+    {
+        private static void Prefix(ref float seconds)
+        {
+            if (!_inContinue || !_skipContinueWait) return;
+            _skipContinueWait = false;
+            Plugin.Log.LogInfo($"[load] co-op start: Continue's {seconds:0.##} s wait skipped");
+            seconds = 0;
+        }
     }
 
     /// <summary>Makes the game consider every occupied slot as a player with an input device.</summary>

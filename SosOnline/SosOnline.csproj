@@ -48,6 +48,7 @@
     <Reference Include="$(Interop)\UnityEngine.ScreenCaptureModule.dll" Private="false" />
     <Reference Include="$(Interop)\Rewired_Core.dll" Private="false" />
     <Reference Include="$(Interop)\AK.Wwise.Unity.API.dll" Private="false" />
+    <Reference Include="$(Interop)\AK.Wwise.Unity.API.WwiseTypes.dll" Private="false" />
     <Reference Include="$(Interop)\Sabotage.Core.dll" Private="false" />
     <Reference Include="$(Interop)\Sabotage.Graph.dll" Private="false" />
     <Reference Include="$(Interop)\Sabotage.StateMachine.dll" Private="false" />

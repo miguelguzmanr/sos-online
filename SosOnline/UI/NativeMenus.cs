@@ -773,6 +773,26 @@ internal static class NativeMenus
     {
         PopupBackTick();
         RestoreAfterPopup();
+        if (_inSaveScreen)
+        {
+            OnlineSaveScreen.Tick();
+            if (OnlineSaveScreen.IsOpen)
+            {
+                // Hosting stopped under it (left, lost Steam): nothing to start any more.
+                if (Session.Instance.Phase != Phase.Lobby || !Session.Instance.IsHost) OnlineSaveScreen.Close();
+                return;
+            }
+            if (_reopenAfterSaves)
+            {
+                // A few frames for the title screen to show its choices again (that resets the list), then our page.
+                if (++_reopenWait < 3) return;
+                _reopenWait = 0;
+                _inSaveScreen = _reopenAfterSaves = false;
+                if (_title != null && GameBridge.AtTitleScreen) ShowPage(MainPage, "Load Game");
+                return;
+            }
+            _inSaveScreen = false;
+        }
         if (!SubmenuOpen || _title == null) return;
         if (!GameBridge.AtTitleScreen) { _starting = false; CloseSubmenu(false); return; }
         if (_starting)
@@ -782,7 +802,9 @@ internal static class NativeMenus
             if (phase == Phase.AwaitingReady || phase == Phase.Running) return;
             _starting = false;
             Plugin.Log.LogInfo("[menu] the start didn't happen: title menu back");
-            ShowPage(MainPage);
+            // The save screen hid the title screen.
+            try { _title.ShowScreen(); } catch { }
+            _inSaveScreen = _reopenAfterSaves = true;
             return;
         }
         // The Back that answered a popup must not also close the page (it can still read as pressed this frame).
@@ -856,7 +878,7 @@ internal static class NativeMenus
             case Phase.AwaitingReady:
                 if (s.IsHost)
                 {
-                    if (s.Phase == Phase.Lobby) yield return ("Load Game", () => ShowPage(SavesPage));
+                    if (s.Phase == Phase.Lobby) yield return ("Load Game", OpenSaveScreen);
                     if (!s.UsingUdp) yield return ("Invite Friends", () => s.InviteFriends());
                     yield return ("Host Settings", () => ShowPage(HostOptionsPage));
                     if (s.Peers.Any()) yield return ("Ask for Logs", () => s.AskForLogs());
@@ -925,15 +947,32 @@ internal static class NativeMenus
         yield return ("Back", () => ShowPage(MainPage, "Join"));
     }
 
-    private static IEnumerable<(string, Action)> SavesPage()
+    /// <summary>
+    /// Load Game: the game's own save screen (<see cref="OnlineSaveScreen"/>). The title screen hides behind it, as for
+    /// the game's own Load Game; Back brings the Online page back with the cursor on Load Game.
+    /// </summary>
+    private static void OpenSaveScreen()
     {
-        foreach (var slot in GameBridge.ListSaveSlots().Take(6))
-        {
-            var sl = slot;
-            yield return (sl.label, () => { HideForStart(); Session.Instance.StartFromSave(sl.index, sl.auto); });
-        }
-        yield return ("Back", () => ShowPage(MainPage, "Load Game"));
+        var title = _title;
+        bool opened = OnlineSaveScreen.Show(
+            (index, auto) => { HideForStart(); Session.Instance.StartFromSave(index, auto); },
+            chosen =>
+            {
+                if (chosen) return;
+                try { if (Alive(title)) title.ShowScreen(); } catch (Exception e) { Plugin.Log.LogWarning($"[menu] title show: {e.Message}"); }
+                _reopenAfterSaves = true;
+            });
+        if (!opened) return;
+        _inSaveScreen = true;
+        foreach (var b in _entries) if (Alive(b)) SetActive(b.gameObject, false);
+        if (Alive(_status)) SetActive(_status.gameObject, false);
+        try { EventSystem.current?.SetSelectedGameObject(null); } catch { }
+        try { if (Alive(title)) title.HideScreen(); } catch (Exception e) { Plugin.Log.LogWarning($"[menu] title hide: {e.Message}"); }
     }
+
+    // The save screen is up (our entries hidden), and the Online page to bring back once it closes without a choice.
+    private static bool _inSaveScreen, _reopenAfterSaves;
+    private static int _reopenWait;
 
     // ================================================================== pause menu
 

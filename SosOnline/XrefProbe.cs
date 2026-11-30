@@ -32,6 +32,17 @@ internal static class XrefProbe
         (typeof(LevelUpScreen), "Init"),
         (typeof(LevelUpScreen), "Update"),
         (typeof(WorldUINavigation<LevelUpStar>), "EnableNavigation"),
+        // Save screen: how the game opens it from the title and how Back closes it (UI/OnlineSaveScreen.cs).
+        (typeof(TitleScreen), "OnLoadGame"),
+        (typeof(TitleScreen), "OnSaveSelectionClosed"),
+        (typeof(TitleScreen), "OnSaveLoaded"),
+        (typeof(SaveSelectionScreen), "Update"),
+        (typeof(SaveSelectionScreen), "Deactivate"),
+        (typeof(SaveSelectionScreen), "LoadSaveFile"),
+        (typeof(TitleScreen), "ShowScreen"),
+        (typeof(TitleScreen), "HideScreen"),
+        (typeof(TitleScreen), "RefreshButtons"),
+        (typeof(UIManager), "PoolScreen"),
     };
 
     public static void Run()

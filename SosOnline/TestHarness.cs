@@ -42,6 +42,9 @@ namespace SosOnline;
 ///   --sosonline-nosummonfix       leave summon slot picks to each PC (reproduces the Acid Bugs' swapped slots)
 ///   --sosonline-pausestate=F[,F2]  log the game's pause state (paused, pause disablers) at those frames
 ///   --sosonline-titleoptions      open the game's Options from the title screen and log for 10 s (crash check)
+///   --sosonline-savescreen        title screen: Online > Host > Load Game (the game's save screen),
+///                                 Back, Load Game, the first slot: co-op starts from it (screenshots ui-saves-*);
+///                                 =game: the title's own Load Game and its load, to compare with
 ///   --sosonline-titleflow         title choices shown again with Online open, then Online > Host > Start > a save (menu checks)
 ///   --sosonline-updatecheck       title screen: Online page, Check for updates; quits after 90 s
 ///   --sosonline-fakeavailable=V   act as if the release lookup found V (the version line says "(Update available)")
@@ -270,7 +273,7 @@ internal static class TestHarness
             case 5: UI.NativeMenus.OpenTitleMenu(); _tfAt = now + 2; break;
             case 6: Plugin.Log.LogInfo($"[test] online again: {State()}"); UI.NativeMenus.ClickEntry("Host"); _tfAt = now + 6; break;
             case 7: Plugin.Log.LogInfo($"[test] hosting: {State()}"); UI.NativeMenus.ClickEntry("Load Game"); _tfAt = now + 2; break;
-            case 8: Plugin.Log.LogInfo($"[test] saves: {State()}"); UI.NativeMenus.ClickEntry(0); Plugin.Log.LogInfo($"[test] save chosen, same frame: {State()}"); _tfAt = now + 0.3; break;
+            case 8: Plugin.Log.LogInfo($"[test] saves: {State()}"); UI.OnlineSaveScreen.ChooseSlotForTest(0); Plugin.Log.LogInfo($"[test] save chosen, same frame: {State()}"); _tfAt = now + 0.3; break;
             case 9: Plugin.Log.LogInfo($"[test] save chosen, 0.3 s: {State()}"); Shot("ui-start-chosen"); _tfAt = now + 8; break;
             // The co-op version line belongs to the title screen only.
             case 10: Plugin.Log.LogInfo($"[test] 8 s after the start: at title {GameBridge.AtTitleScreen}, version line shown {UI.VersionLabel.Shown}"); Shot("ui-ingame-8s"); _tfAt = now + 12; break;
@@ -281,6 +284,80 @@ internal static class TestHarness
     }
     private static int _tfStep;
     private static double _tfAt;
+    private static int _ssStep;
+    private static double _ssAt;
+
+    /// <summary>Whether the title screen is drawn: its root's alpha (HideScreen sets 0) and its choices.</summary>
+    private static string TitleLook()
+    {
+        try
+        {
+            var t = GameBridge.FindTitleScreen();
+            if (t == null) return "[no title]";
+            var g = t.GetComponent<CanvasGroup>();
+            return $"[title alpha {(g == null ? "-" : g.alpha.ToString("0.##"))}, choices {(t.choices != null && t.choices.activeInHierarchy)}]";
+        }
+        catch (Exception e) { return "[title: " + e.Message + "]"; }
+    }
+
+    /// <summary>
+    /// --sosonline-savescreen: Online > Host > Load Game: the game's save screen for co-op (ui-saves-online), Back
+    /// (ui-saves-back: the Online page, cursor on Load Game), Load Game again, a click on the first slot
+    /// (ui-saves-clicked), its load (the co-op start), in game (ui-saves-ingame), quit. --sosonline-savescreen=game: the
+    /// title's own Load Game and its load of the first slot instead, without co-op, to compare with.
+    /// Use with --sosonline-udp=PORT and no guests.
+    /// </summary>
+    private static void SaveScreenTest()
+    {
+        if (Args.TryGetValue("savescreen", out var ssMode) && ssMode == "game") { GameSaveScreenTest(); return; }
+        double now = Time.realtimeSinceStartupAsDouble;
+        if (now < _ssAt) return;
+        // A screenshot is written at the end of its frame: each shot gets a step of its own, before the next click.
+        string State() => $"{UI.NativeMenus.TitleMenuState()} saves open {UI.OnlineSaveScreen.IsOpen} phase {Session.Instance.Phase}";
+        switch (_ssStep)
+        {
+            case 0: if (!GameBridge.AtTitleScreen) return; _ssAt = now + 5; break;
+            case 1: ShowTitleChoices(GameBridge.FindTitleScreen()); _ssAt = now + 2; break;
+            case 2: UI.NativeMenus.OpenTitleMenu(); _ssAt = now + 2; break;
+            case 3: UI.NativeMenus.ClickEntry("Host"); _ssAt = now + 5; break;
+            case 4: Plugin.Log.LogInfo($"[test] hosting: {State()}"); UI.NativeMenus.ClickEntry("Load Game"); _ssAt = now + 4; break;
+            case 5: Plugin.Log.LogInfo($"[test] load game: {State()}"); Shot("ui-saves-online"); _ssAt = now + 1; break;
+            case 6: UI.OnlineSaveScreen.Close(); _ssAt = now + 3; break;
+            case 7: Plugin.Log.LogInfo($"[test] back: {State()} {TitleLook()}"); Shot("ui-saves-back"); _ssAt = now + 1; break;
+            case 8: UI.NativeMenus.ClickEntry("Load Game"); _ssAt = now + 4; break;
+            case 9: Plugin.Log.LogInfo($"[test] load game again: {State()}"); UI.OnlineSaveScreen.ClickSlotForTest(0); _ssAt = now + 2; break;
+            case 10: Plugin.Log.LogInfo($"[test] slot clicked: {State()}"); Shot("ui-saves-clicked"); _ssAt = now + 1; break;
+            case 11:
+                if (UI.OnlineSaveScreen.IsOpen && !UI.OnlineSaveScreen.ChooseAutosaveForTest()) UI.OnlineSaveScreen.ChooseSlotForTest(0);
+                Plugin.Log.LogInfo($"[test] slot chosen: {State()}"); _ssAt = now + 0.5; break;
+            case 12: Plugin.Log.LogInfo($"[test] 0.5 s after: {State()}"); Shot("ui-saves-starting"); _ssAt = now + 15; break;
+            case 13: Plugin.Log.LogInfo($"[test] 15 s after: at title {GameBridge.AtTitleScreen} {State()}"); Shot("ui-saves-ingame"); _ssAt = now + 1; break;
+            default: Plugin.Log.LogInfo("[test] save screen test done"); Session.Instance.Leave(); Application.Quit(); _ssStep = 99; return;
+        }
+        _ssStep++;
+    }
+
+    /// <summary>--sosonline-savescreen=game: the game's own Load Game from the title and its load of the first slot.</summary>
+    private static void GameSaveScreenTest()
+    {
+        double now = Time.realtimeSinceStartupAsDouble;
+        if (now < _ssAt) return;
+        SaveSelectionScreen Open() => Manager<UIManager>.instance?.GetView(Il2CppInterop.Runtime.Il2CppType.Of<SaveSelectionScreen>())?.TryCast<SaveSelectionScreen>();
+        switch (_ssStep)
+        {
+            case 0: if (!GameBridge.AtTitleScreen) return; _ssAt = now + 5; break;
+            case 1: ShowTitleChoices(GameBridge.FindTitleScreen()); _ssAt = now + 2; break;
+            case 2: GameBridge.FindTitleScreen()?.OnLoadGame(); _ssAt = now + 4; break;
+            case 3:
+                var s = Open();
+                Plugin.Log.LogInfo($"[test] game load game: screen {(s != null)} f{Time.frameCount} t{now:F3}");
+                try { s?.LoadSaveFile(s.saveSlotsUI[0]); } catch (Exception e) { Plugin.Log.LogWarning($"[test] game slot choice: {e.Message}"); }
+                _ssAt = now + 15; break;
+            case 4: Plugin.Log.LogInfo($"[test] 15 s after: at title {GameBridge.AtTitleScreen}"); Shot("ui-saves-game"); _ssAt = now + 1; break;
+            default: Plugin.Log.LogInfo("[test] save screen test done"); Application.Quit(); _ssStep = 99; return;
+        }
+        _ssStep++;
+    }
     private static int _pnStep;
     private static double _pnAt;
 
@@ -395,7 +472,7 @@ internal static class TestHarness
             case 16: UI.NativeMenus.ClickEntry("Back"); _vsAt = now + 1; break;
             case 17: Plugin.Log.LogInfo($"[test] back: {State()}"); UI.NativeMenus.ClickEntry("Load Game"); _vsAt = now + 2; break;
             case 18: Plugin.Log.LogInfo($"[test] saves: {State()}"); Shot("ui-online-saves"); _vsAt = now + 1; break;
-            case 19: UI.NativeMenus.ClickEntry("Back"); _vsAt = now + 1; break;
+            case 19: UI.OnlineSaveScreen.Close(); _vsAt = now + 2; break;
             case 20: Plugin.Log.LogInfo($"[test] back: {State()}"); UI.NativeMenus.ShowLongPageForTest(6); _vsAt = now + 2; break;
             case 21: Plugin.Log.LogInfo($"[test] long page: {State()}"); Shot("ui-online-long"); _vsAt = now + 1; break;
             case 22: UI.NativeMenus.ClickEntry("Back"); _vsAt = now + 1; break;
@@ -484,6 +561,7 @@ internal static class TestHarness
             Session.Instance.SendLogsToHost();
         }
         if (Args.ContainsKey("titleflow")) TitleFlowTest();
+        if (Args.ContainsKey("savescreen")) SaveScreenTest();
         if (Args.Count == 0 || _autoDone) return;
         var session = Session.Instance;
 

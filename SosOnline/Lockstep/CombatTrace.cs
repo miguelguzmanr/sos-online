@@ -101,12 +101,13 @@ internal static class CombatTrace
 
     private static void CallProbe(MethodBase __originalMethod)
     {
-        if (!CastProbe || !Active) return;
-        int f = Frame;
+        if (!CastProbe) return;
+        // Outside lockstep (the title screen's menus): Unity's frame, as "u123".
+        int f = Active ? Frame : -UnityEngine.Time.frameCount;
         if (__originalMethod.Name is "Process" or "UpdateModule" or "ShouldActivateModule" or "IsModuleSupported") return; // every frame
         if (f != _calledFrame) { _calledFrame = f; _called.Clear(); }
         string key = __originalMethod.DeclaringType?.Name + "." + __originalMethod.Name;
-        if (_called.Add(key)) Plugin.Log.LogInfo($"[call] f{f} {key}");
+        if (_called.Add(key)) Plugin.Log.LogInfo($"[call] {(f < 0 && !Active ? $"u{-f}" : $"f{f}")} {key}");
     }
 
     /// <summary>--sosonline-castprobe: every frame in a battle, log enemies whose casting state changed.</summary>
