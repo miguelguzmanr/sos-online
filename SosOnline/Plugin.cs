@@ -69,7 +69,7 @@ public sealed class Plugin : BasePlugin
 /// <summary>The player's settings (BepInEx/config/sosonline.coop.cfg).</summary>
 internal static class Settings
 {
-    private static BepInEx.Configuration.ConfigEntry<bool> _openOnStart, _ownTurns, _advancedStatus, _timingMeter;
+    private static BepInEx.Configuration.ConfigEntry<bool> _openOnStart, _ownTurns, _advancedStatus, _timingMeter, _teamBonus;
     private static BepInEx.Configuration.ConfigEntry<string> _rejoin, _statusBar, _teamTiming;
 
     public static void Bind(BepInEx.Configuration.ConfigFile config)
@@ -86,6 +86,10 @@ internal static class Settings
             "Host: whose presses count for timed hits and blocks. Original: anyone's (the game's own team timing). " +
             "HitsOnly: anyone's for hits; each player blocks for their own character. None: each player times their own " +
             "hits and blocks. Can change during co-op; it applies from the next battle.");
+        _teamBonus = config.Bind("Online", "TeamBonus", false,
+            "Host: when Team Timing limits who presses (Hits Only or None), one counted timed hit or block earns the " +
+            "full team bonus (including triple-block cancel with three players). Can change during co-op; it applies " +
+            "from the next battle.");
         _statusBar = config.Bind("Display", "StatusBar", nameof(StatusBars.On),
             "The player bar at the top left during play: Off, On or Advanced (adds a detailed line with ping, sync and " +
             "waits). It always shows on the title screen and the co-op pause screen.");
@@ -151,6 +155,24 @@ internal static class Settings
         }
     }
     private static Lockstep.TeamTiming.Modes? _testTeamTiming;
+
+    /// <summary>Host setting: when Team Timing limits who presses, one counted hit or block earns the full team bonus (changeable during co-op, from the next battle).</summary>
+    public static bool TeamBonus
+    {
+        get
+        {
+            if (_testTeamBonus is { } changed) return changed;
+            if (TestHarness.TryArg("teambonus", out var v))
+                return v != "0" && !v.Equals("false", StringComparison.OrdinalIgnoreCase);
+            return _teamBonus?.Value ?? false;
+        }
+        set
+        {
+            if (SessionLogs.IsTestRun) _testTeamBonus = value;
+            else if (_teamBonus != null) _teamBonus.Value = value;
+        }
+    }
+    private static bool? _testTeamBonus;
 
     public enum StatusBars { Off, On, Advanced }
 

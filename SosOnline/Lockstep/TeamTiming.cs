@@ -35,6 +35,11 @@ internal static class TeamTiming
     /// <summary>The rule of the battle running now: <see cref="Mode"/> as it was when the battle started.</summary>
     public static Modes Battle { get; private set; } = Modes.Original;
 
+    /// <summary>Host setting: when Team Timing limits who presses, one counted success earns the full team bonus.</summary>
+    public static bool Bonus { get; private set; }
+    /// <summary>The Team Bonus rule of the battle running now: <see cref="Bonus"/> as it was when the battle started.</summary>
+    public static bool BonusBattle { get; private set; }
+
     private static Session S => Session.Instance;
     private static bool Running => S.Engine.Running;
     private static int Frame => Running ? S.Engine.AppliedFrame : -1;
@@ -46,6 +51,9 @@ internal static class TeamTiming
     /// <summary>Slots that may press inside the timed input running now (null: no limit). Set around one handler.</summary>
     [ThreadStatic] private static HashSet<int> _context;
     private static int _interact = -2;
+    /// <summary>QTE ids limited by Team Timing whose single counted success should earn the full team bonus: qteId → (extra, playing).</summary>
+    private static readonly Dictionary<int, (int extra, int playing)> _boostedQte = new();
+    private static readonly HashSet<int> _loggedBoost = new();
 
     public static void SetRule(Modes mode)
     {
@@ -54,12 +62,22 @@ internal static class TeamTiming
         if (!GameBridge.InBattle) Battle = mode;
     }
 
+    public static void SetBonus(bool on)
+    {
+        if (Bonus != on) Plugin.Log.LogInfo($"[teamtiming] bonus {(on ? "On" : "Off")}");
+        Bonus = on;
+        if (!GameBridge.InBattle) BonusBattle = on;
+    }
+
     public static void Reset()
     {
         PassedIn.Clear();
         _attack = null;
         _context = null;
+        _boostedQte.Clear();
+        _loggedBoost.Clear();
         Battle = Mode;
+        BonusBattle = Bonus;
     }
 
     /// <summary>On the scheduled frame on every PC (<c>Msg.TeamTiming</c>): the host changed the setting during co-op.</summary>
@@ -69,6 +87,15 @@ internal static class TeamTiming
         SetRule(mode);
         Plugin.Log.LogInfo($"[teamtiming] f{frame} the host set {mode}{(GameBridge.InBattle ? " (from the next battle)" : "")}");
         if (changed && !S.CatchingUp) Toast.Show($"{SettingLabels.TeamTiming}: {SettingLabels.TeamTimingValue(mode)} from the next battle");
+    }
+
+    /// <summary>On the scheduled frame on every PC (<c>Msg.TeamBonus</c>): the host changed Team Bonus during co-op.</summary>
+    public static void ApplyBonus(bool on, int frame)
+    {
+        bool changed = on != Bonus;
+        SetBonus(on);
+        Plugin.Log.LogInfo($"[teamtiming] f{frame} the host set bonus {(on ? "On" : "Off")}{(GameBridge.InBattle ? " (from the next battle)" : "")}");
+        if (changed && !S.CatchingUp) Toast.Show($"{SettingLabels.TeamBonus}: {SettingLabels.OnOff(on)} from the next battle");
     }
 
     public static void Install(Harmony harmony)
@@ -83,6 +110,7 @@ internal static class TeamTiming
         Patch(harmony, typeof(SinglePlayerPlusBlock), nameof(SinglePlayerPlusBlock.IUpdatableUpdate), nameof(BlockUpdatePostfix), false);
         Patch(harmony, typeof(TimedHitPlayerUI), nameof(TimedHitPlayerUI.AddResult), nameof(PanelRowPostfix), false);
         Patch(harmony, typeof(TimedHitUI), nameof(TimedHitUI.ClearUIs), nameof(PanelClearPostfix), false);
+        Patch(harmony, typeof(TeamQTEResult), nameof(TeamQTEResult.GetSuccessCount), nameof(SuccessCountPostfix), false);
     }
 
     private static void Patch(Harmony harmony, Type type, string method, string patch, bool prefix)
@@ -99,9 +127,13 @@ internal static class TeamTiming
     {
         if (GameBridge.InBattle) return;
         if (Battle != Mode) Plugin.Log.LogInfo($"[teamtiming] f{frame} battles now use {Mode}");
+        if (BonusBattle != Bonus) Plugin.Log.LogInfo($"[teamtiming] f{frame} battles now use bonus {(Bonus ? "On" : "Off")}");
         Battle = Mode;
+        BonusBattle = Bonus;
         PassedIn.Clear();
         _attack = null;
+        _boostedQte.Clear();
+        _loggedBoost.Clear();
     }
 
     private static bool Limited => Running && S.Engine.Occupied.Count(o => o) > 1;
@@ -247,11 +279,63 @@ internal static class TeamTiming
     /// <summary>The players whose presses counted for the hit or block graded last, and its frame.</summary>
     private static (HashSet<int> allowed, int frame) _lastNoted;
 
+    private static int PlayingCount()
+    {
+        int n = 0;
+        for (int slot = 0; slot < InputOverride.SlotCount; slot++)
+            if (GameBridge.IsPlaying(slot)) n++;
+        return n;
+    }
+
     /// <summary>TimingCompensation limited a result to <paramref name="allowed"/> (the panel hides the others).</summary>
     public static void NoteLimited(TeamQTEResult result, HashSet<int> allowed)
     {
         if (result == null || allowed == null) return;
         _lastNoted = (allowed, Frame);
+        if (!BonusBattle) return;
+        int playing = PlayingCount();
+        if (playing > allowed.Count)
+        {
+            if (_boostedQte.Count > 64) _boostedQte.Clear();
+            _boostedQte[result.QteId] = (playing - allowed.Count, playing);
+        }
+    }
+
+    /// <summary>
+    /// Team Bonus: when Team Timing limits who presses and <see cref="BonusBattle"/> is on, one counted success
+    /// earns the same <c>GetSuccessCount</c> as if all playing players had succeeded (extra-player hit/skill/heal
+    /// bonuses, double-block bonus, and triple-block cancel).
+    /// </summary>
+    private static void SuccessCountPostfix(TeamQTEResult __instance, ref int __result)
+    {
+        if (!Running || !Limited || !BonusBattle || Battle == Modes.Original || __result <= 0 || !NativeCode.Is<TeamQTEResult>(__instance)) return;
+        try
+        {
+            int orig = __result;
+            int boosted = orig;
+            if (_boostedQte.TryGetValue(__instance.QteId, out var info))
+            {
+                boosted = Math.Min(info.playing, orig + info.extra);
+            }
+            else
+            {
+                // Fallback for limited attacks whose move evaluates without calling TimingCompensation.Limit.
+                var allowed = ForAttack();
+                if (allowed != null)
+                {
+                    int playing = PlayingCount();
+                    if (playing > allowed.Count)
+                        boosted = Math.Min(playing, orig + (playing - allowed.Count));
+                }
+            }
+            if (boosted > orig)
+            {
+                __result = boosted;
+                if (_loggedBoost.Add(__instance.QteId))
+                    Plugin.Log.LogInfo($"[teamtiming] f{Frame} team bonus: successes {orig} -> {boosted}");
+            }
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[teamtiming] team bonus: {e.Message}"); }
     }
 
     /// <summary>Panel rows hidden because their player's press didn't count; shown again when it counts or the panel clears.</summary>

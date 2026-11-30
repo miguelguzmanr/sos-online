@@ -316,6 +316,13 @@ internal static class LocalPause
                 });
                 list.Add(new Entry
                 {
+                    Label = SettingLabels.TeamBonus,
+                    Hint = SettingLabels.Help(SettingLabels.TeamBonus),
+                    Value = () => SettingLabels.OnOff(Settings.TeamBonus),
+                    Change = _ => s.SetTeamBonus(!Settings.TeamBonus),
+                });
+                list.Add(new Entry
+                {
                     Label = SettingLabels.InputDelay,
                     Hint = SettingLabels.Help(SettingLabels.InputDelay),
                     Value = () => s.ConfiguredDelay == 0

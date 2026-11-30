@@ -9,7 +9,7 @@ namespace SosOnline.UI;
 internal static class SettingLabels
 {
     public const string OpenOnStart = "Open on Start", Rejoin = "Rejoin", BattleTurns = "Battle Turns",
-        TeamTiming = "Team Timing", InputDelay = "Input Delay", StatusBar = "Status Bar",
+        TeamTiming = "Team Timing", TeamBonus = "Team Bonus", InputDelay = "Input Delay", StatusBar = "Status Bar",
         TimingMeter = "Timing Meter";
 
     public static string OnOff(bool on) => on ? "On" : "Off";
@@ -80,6 +80,7 @@ internal static class SettingLabels
             Lockstep.TeamTiming.Modes.None => "You time your own hits and blocks.\nCombos are timed together",
             _ => "Everyone can time every hit and block",
         },
+        TeamBonus => "With Hits Only or None, one timed hit\nor block earns the full team bonus",
         InputDelay => "Each press waits a moment so every PC stays in step.\nAuto follows the ping. Low 35, Medium 85, High 135 ms",
         StatusBar => "The players at the top left during play.\nAdvanced adds ping and sync details",
         TimingMeter => "How early or late each press was\nfor timed hits and blocks",

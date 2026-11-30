@@ -82,6 +82,40 @@ internal static class NativeMenus
         catch (Exception e) { Plugin.Log.LogWarning($"[test] popup answer failed: {e.Message}"); }
     }
 
+    /// <summary>Test harness (--sosonline-popupnav): a pad's left or right on the open popup, through the EventSystem.</summary>
+    internal static void TestMovePopup(MoveDirection dir)
+    {
+        var selected = EventSystem.current?.currentSelectedGameObject;
+        Plugin.Log.LogInfo($"[test] popup: move {dir} from {selected?.name}");
+        if (selected == null) return;
+        var e = new AxisEventData(EventSystem.current) { moveDir = dir, moveVector = dir == MoveDirection.Right ? Vector2.right : Vector2.left };
+        ExecuteEvents.Execute(selected, e.Cast<BaseEventData>(), ExecuteEvents.moveHandler);
+    }
+
+    /// <summary>Test harness: logs the open popup's buttons (and their parts) and cursor, in screen positions.</summary>
+    internal static void LogPopupLayout(string when)
+    {
+        var screen = _openPopup;
+        if (screen == null || !Alive(screen)) { Plugin.Log.LogInfo($"[test] popup layout {when}: no popup"); return; }
+        try
+        {
+            string R(RectTransform r)
+            {
+                var c = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3>(4);
+                r.GetWorldCorners(c);
+                return $"{r.name} x={c[0].x:F0}..{c[2].x:F0} w={r.rect.width:F0} active={r.gameObject.activeInHierarchy}";
+            }
+            Plugin.Log.LogInfo($"[test] popup layout {when}: cursorIndex={screen.cursorIndex} selected={EventSystem.current?.currentSelectedGameObject?.name}");
+            for (int i = 0; i < screen.buttons.Count; i++)
+                foreach (var r in screen.buttons[i].GetComponentsInChildren<RectTransform>(true))
+                    Plugin.Log.LogInfo($"[test]   button {i}: {R(r)}");
+            if (screen.cursor != null)
+                foreach (var r in screen.cursor.GetComponentsInChildren<RectTransform>(true))
+                    Plugin.Log.LogInfo($"[test]   cursor: {R(r)} target={screen.cursor.target?.TryCast<UnityEngine.Object>()?.name}");
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[test] popup layout failed: {e.Message}"); }
+    }
+
     private static bool _popupOpen;
     private static int _popupToken;
 
@@ -118,6 +152,7 @@ internal static class NativeMenus
                 _restorePending = true;
                 return;
             }
+            KeepCursorOnPopup(screen);
             if (!BackPressed() && Time.frameCount != _fakeBackFrame) return;
             int last = screen.buttons.Count - 1;
             if (last < 0) return;
@@ -129,6 +164,50 @@ internal static class NativeMenus
             screen.OnChoiceDone();
         }
         catch (Exception e) { Plugin.Log.LogWarning($"[menu] popup Back failed: {e.Message}"); }
+    }
+
+    /// <summary>
+    /// Every frame while one of our popups is open: the cursor must stay on its choices. Left or right could move the
+    /// selection off the popup onto the Online page's entries behind it, and the popup then had no cursor
+    /// (2026-11-29). Puts it back on the popup's current choice.
+    /// </summary>
+    private static void KeepCursorOnPopup(GenericPopupScreen screen)
+    {
+        var buttons = screen.buttons;
+        if (buttons == null || buttons.Count == 0) return;
+        var selected = EventSystem.current?.currentSelectedGameObject;
+        for (int i = 0; i < buttons.Count; i++)
+            if (buttons[i] != null && buttons[i].gameObject == selected) return;
+        int index = Mathf.Clamp(screen.cursorIndex, 0, buttons.Count - 1);
+        var button = buttons[index];
+        if (button == null) return;
+        Plugin.Log.LogInfo($"[menu] popup: cursor was on {(selected != null ? selected.name : "nothing")}, back on choice {index}");
+        EventSystem.current?.SetSelectedGameObject(button.gameObject);
+        screen.SelectButton(button);
+        screen.cursorIndex = index;
+    }
+
+    /// <summary>
+    /// Our popups' choices lead only to each other: left and right move between them and stop at the ends, as in the
+    /// game's own popups. Automatic navigation also reached the Online page's entries behind the popup.
+    /// </summary>
+    private static void LinkButtons(GenericPopupScreen screen)
+    {
+        var buttons = screen.buttons;
+        if (buttons == null) return;
+        for (int i = 0; i < buttons.Count; i++)
+        {
+            var b = buttons[i];
+            if (b == null) continue;
+            var nav = new Navigation
+            {
+                mode = Navigation.Mode.Explicit,
+                selectOnLeft = i > 0 ? buttons[i - 1] : null,
+                selectOnRight = i < buttons.Count - 1 ? buttons[i + 1] : null,
+            };
+            b.navigation = nav;
+            try { b.defaultNavigation = nav; } catch { }
+        }
     }
 
     /// <summary>
@@ -185,6 +264,7 @@ internal static class NativeMenus
                 _openPopup = screen;
                 _popupOpenedFrame = Time.frameCount;
                 FitButtons(screen);
+                LinkButtons(screen);
                 TestAnswer(screen, choiceLabels);
             };
             ui.InstantiateViewAsync(Il2CppType.Of<GenericPopupScreen>(), EScreenLayers.MODAL, p.Cast<IViewParams>(), true,
@@ -824,6 +904,8 @@ internal static class NativeMenus
             () => { Settings.OwnTurns = !Settings.OwnTurns; ShowPage(HostOptionsPage, SettingLabels.BattleTurns); });
         yield return ($"{SettingLabels.TeamTiming}: {SettingLabels.TeamTimingValue(Settings.TeamTiming)}",
             () => { s.SetTeamTiming(SettingLabels.NextTeamTiming(Settings.TeamTiming)); ShowPage(HostOptionsPage, SettingLabels.TeamTiming); });
+        yield return ($"{SettingLabels.TeamBonus}: {SettingLabels.OnOff(Settings.TeamBonus)}",
+            () => { s.SetTeamBonus(!Settings.TeamBonus); ShowPage(HostOptionsPage, SettingLabels.TeamBonus); });
         yield return ($"{SettingLabels.InputDelay}: {SettingLabels.DelayValue(s.ConfiguredDelay)}",
             () => { s.SetInputDelay(SettingLabels.NextDelay(s.ConfiguredDelay)); ShowPage(HostOptionsPage, SettingLabels.InputDelay); });
         yield return ("Back", () => ShowPage(MainPage, "Host Settings"));

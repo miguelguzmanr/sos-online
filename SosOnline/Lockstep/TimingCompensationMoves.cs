@@ -28,8 +28,31 @@ internal static class TimingCompensationMoves
 
     public static int MoonerangUpgrades, SunballUpgrades, ReshanUpgrades, PotionKickUpgrades, SuperSolsticeShots;
 
-    // Moonerang: origin game-time of each channel's last consumed in-flight deflect press (for rapid catches).
-    private static readonly float[] _consumedDeflectOrigin = { float.NaN, float.NaN, float.NaN };
+    private sealed class MoonSim
+    {
+        public bool Deflecting;
+        public float EndTime;
+        public float NextValidTime;
+        public int PressApplied = -1;
+        public int PressOrigin = -1;
+        public bool UsedForCatch;
+
+        public void Reset(float time)
+        {
+            Deflecting = false;
+            EndTime = 0f;
+            NextValidTime = time;
+            PressApplied = -1;
+            PressOrigin = -1;
+            UsedForCatch = false;
+        }
+    }
+
+    // Moonerang: per-cast origin-time deflect simulation across catches, plus grades for TimingMeterMoves.
+    private static IntPtr _moonStatePtr;
+    private static int _moonSimOrigin = -1;
+    private static readonly MoonSim[] _moonSims = { new(), new(), new() };
+    private static List<UI.TimingMeter.Grade> _moonMeterGrades;
 
     // Sunball: applied frame each Sunball level was reached + upgraded release for TimingMeterMoves.
     private static readonly Dictionary<int, int> _sunballLevelFrame = new();
@@ -45,13 +68,24 @@ internal static class TimingCompensationMoves
 
     public static void Reset()
     {
-        for (int i = 0; i < _consumedDeflectOrigin.Length; i++) _consumedDeflectOrigin[i] = float.NaN;
+        _moonStatePtr = IntPtr.Zero;
+        _moonSimOrigin = -1;
+        for (int i = 0; i < _moonSims.Length; i++) _moonSims[i].Reset(0f);
+        _moonMeterGrades = null;
         _sunballLevelFrame.Clear();
         _sunballMeterRelease = null;
         _potionInRangeFrames.Clear();
         _solsticePtr = IntPtr.Zero;
         _solsticeLastInWindowFrame = -1;
         _solsticeTailHandled = false;
+    }
+
+    /// <summary>Returns the per-player grades from the Moonerang catch graded last, for the timing meter.</summary>
+    public static List<UI.TimingMeter.Grade> ConsumeMoonerangMeterGrades()
+    {
+        var g = _moonMeterGrades;
+        _moonMeterGrades = null;
+        return g;
     }
 
     /// <summary>Returns the true release origin for a Sunball throw rescued by look-ahead, for the timing meter.</summary>
@@ -69,9 +103,18 @@ internal static class TimingCompensationMoves
         return false;
     }
 
+    private static readonly bool MoonTrace = TestHarness.TraceEnabled;
+
     public static void Install(Harmony harmony)
     {
+        Patch(harmony, typeof(DeflectMoonrangState), nameof(DeflectMoonrangState.StateEnter), null, nameof(MoonerangEnterPostfix));
+        if (MoonTrace)
+        {
+            Patch(harmony, typeof(DeflectMoonrangState), nameof(DeflectMoonrangState.OnDeflectInput), nameof(MoonerangInputTracePrefix), null);
+            Patch(harmony, typeof(DeflectMoonrangState), nameof(DeflectMoonrangState.StateExecute), nameof(MoonerangExecTracePrefix), null);
+        }
         Patch(harmony, typeof(DeflectMoonrangState), nameof(DeflectMoonrangState.GetQTEResult), null, nameof(MoonerangResultPostfix));
+        Patch(harmony, typeof(MoonrangSpecialMove), nameof(MoonrangSpecialMove.DeflectProjectile), null, nameof(MoonerangDeflectPostfix));
         Patch(harmony, typeof(SunboyShootQTESunballState), nameof(SunboyShootQTESunballState.SpawnSunball), null, nameof(SunballSpawnPostfix));
         Patch(harmony, typeof(SunballProjectile), nameof(SunballProjectile.SetLevel), null, nameof(SunballLevelPostfix));
         Patch(harmony, typeof(SunboyShootQTESunballState), nameof(SunboyShootQTESunballState.UpdateCharging), nameof(SunballUpdateChargingPrefix), null);
@@ -101,9 +144,36 @@ internal static class TimingCompensationMoves
 
     // ---------------------------------------------------------------- Moonerang & Soonrang
 
+    private static void MoonerangEnterPostfix(DeflectMoonrangState __instance)
+    {
+        if (!NativeCode.Is<DeflectMoonrangState>(__instance)) return;
+        _moonStatePtr = __instance.Pointer;
+        _moonSimOrigin = Engine.Running ? Engine.AppliedFrame : -1;
+        float t = Engine.Running && _moonSimOrigin >= 0 ? Engine.TimeAt(_moonSimOrigin) : Time.time;
+        if (float.IsNaN(t)) t = Time.time;
+        for (int i = 0; i < _moonSims.Length; i++) _moonSims[i].Reset(t);
+        if (MoonTrace)
+            Plugin.Log.LogInfo($"[moontrace] f{UI.TimingMeter.Now} StateEnter t={Time.time:R} dur={__instance.GetDeflectDuration():R} (rawWin={__instance.deflectWindowDuration:R}) cd={__instance.deflectCooldown:R} nextValid={__instance.nextDeflectValidTime:R} coopRed={__instance.coopTimedHitWindowMultiplierReductionPerHit:R} extras={__instance.additionalPlayersDeflection?.Count ?? 0}");
+    }
+
+    private static void MoonerangInputTracePrefix(DeflectMoonrangState __instance)
+    {
+        if (!MoonTrace || !NativeCode.Is<DeflectMoonrangState>(__instance)) return;
+        Plugin.Log.LogInfo($"[moontrace] f{UI.TimingMeter.Now} OnDeflectInput t={Time.time:R} dur={__instance.GetDeflectDuration():R} cd={__instance.deflectCooldown:R} prevNextValid={__instance.nextDeflectValidTime:R} deflectCount={__instance.deflectCount}");
+    }
+
+    private static void MoonerangExecTracePrefix(DeflectMoonrangState __instance)
+    {
+        if (!MoonTrace || !NativeCode.Is<DeflectMoonrangState>(__instance)) return;
+        if (__instance.deflecting && Time.time >= __instance.deflectEndTime)
+            Plugin.Log.LogInfo($"[moontrace] f{UI.TimingMeter.Now} StateExecute expiring t={Time.time:R} >= end={__instance.deflectEndTime:R} (nextValid={__instance.nextDeflectValidTime:R})");
+    }
+
     private static void MoonerangResultPostfix(DeflectMoonrangState __instance, TeamQTEResult __0)
     {
         if (__0 == null || !NativeCode.Is<DeflectMoonrangState>(__instance)) return;
+        if (MoonTrace)
+            Plugin.Log.LogInfo($"[moontrace] f{UI.TimingMeter.Now} GetQTEResult t={Time.time:R} deflecting={__instance.deflecting} end={__instance.deflectEndTime:R} nextValid={__instance.nextDeflectValidTime:R} gameSuccess={__0.HasSuccess()} count={__instance.deflectCount}");
         HashSet<int> allowed = null;
         try { allowed = TeamTiming.ForAttack(); }
         catch (Exception e) { Plugin.Log.LogError($"[timing] team timing (moonerang) failed: {e}"); }
@@ -111,6 +181,7 @@ internal static class TimingCompensationMoves
         if (!Active)
         {
             if (allowed != null) TimingCompensation.Limit(__0, allowed, "moonerang");
+            _moonMeterGrades = UI.TimingMeter.Grades(__0, allowed);
             return;
         }
 
@@ -119,90 +190,115 @@ internal static class TimingCompensationMoves
             int interact = TimingCompensation.InteractIndex();
             if (interact < 0) return;
 
-            var players = new List<Player>();
+            var entries = new List<(Player player, int channel, int slot, float cooldown)>();
             var mainPlayer = __instance.combatActor?.Player;
-            if (mainPlayer != null && InputOverride.ChannelOf(mainPlayer) >= 0) players.Add(mainPlayer);
+            if (mainPlayer != null)
+            {
+                int ch = InputOverride.ChannelOf(mainPlayer);
+                if (ch >= 0 && ch < _moonSims.Length)
+                    entries.Add((mainPlayer, ch, Game.GameBridge.SlotOf(mainPlayer), __instance.deflectCooldown));
+            }
             var extras = __instance.additionalPlayersDeflection;
             if (extras != null)
             {
                 for (int i = 0; i < extras.Count; i++)
                 {
-                    var p = extras[i]?.Player;
-                    if (p != null && InputOverride.ChannelOf(p) >= 0 && !players.Any(x => x.id == p.id))
-                        players.Add(p);
+                    var ex = extras[i];
+                    var p = ex?.Player;
+                    if (p == null) continue;
+                    int ch = InputOverride.ChannelOf(p);
+                    if (ch >= 0 && ch < _moonSims.Length && !entries.Any(x => x.player.id == p.id))
+                        entries.Add((p, ch, Game.GameBridge.SlotOf(p), ex.deflectCooldown));
                 }
             }
-            if (players.Count == 0) return;
+            if (entries.Count == 0) return;
+
+            int hit = Engine.AppliedFrame;
+            // OnProjectileReachedPlayer runs before StateExecute on frame `hit`, so offline (delay 0)
+            // the deflect state reflects frames through `hit - 1`.
+            int evalFrame = hit - 1;
+            if (_moonStatePtr != __instance.Pointer || _moonSimOrigin < 0)
+            {
+                _moonStatePtr = __instance.Pointer;
+                _moonSimOrigin = Math.Max(Engine.StartFrame, hit - 60);
+                float tInit = Engine.TimeAt(_moonSimOrigin);
+                if (float.IsNaN(tInit)) tInit = Time.time;
+                for (int i = 0; i < _moonSims.Length; i++) _moonSims[i].Reset(tInit);
+            }
 
             float duration = __instance.GetDeflectDuration();
-            int hit = Engine.AppliedFrame;
             int maxFrame = Engine.MaxPeekFrame;
-            int minFrame = Math.Max(Engine.StartFrame, hit - 90);
-            float tHit = Engine.TimeAt(hit);
-            float tBeforeHit = Engine.TimeAt(hit - 1);
-            if (float.IsNaN(tHit) || float.IsNaN(tBeforeHit)) return;
+            int minApplied = Math.Max(Engine.StartFrame, Math.Max(_moonSimOrigin + 1, hit - LockstepEngine.HistoryFrames + 2));
 
-            foreach (var player in players)
+            // Gather all ButtonDown presses in (_moonSimOrigin .. evalFrame] before mutating simulation state,
+            // so a broken session (Peek == null on an in-flight frame) bails out cleanly.
+            var pressesByChannel = new Dictionary<int, Dictionary<int, int>>(entries.Count);
+            foreach (var (_, channel, _, _) in entries)
             {
-                int slot = Game.GameBridge.SlotOf(player);
-                if (allowed != null && !allowed.Contains(slot)) continue;
-
-                int channel = InputOverride.ChannelOf(player);
-                bool success = false;
-                int usedFrame = -1;
-                for (int applied = maxFrame; applied >= minFrame; applied--)
+                var map = new Dictionary<int, int>();
+                for (int applied = minApplied; applied <= maxFrame; applied++)
                 {
                     var snap = Engine.Peek(applied, channel);
                     if (snap == null)
                     {
                         if (applied > hit) return; // session broke while awaiting in-flight frame
-                        break;
+                        continue;
                     }
                     if ((snap.Bits[interact] & ActionBits.ButtonDown) == 0) continue;
-                    int origin = Engine.OriginOf(applied);
-                    float tOrigin = Engine.TimeAt(origin);
-                    if (float.IsNaN(tOrigin) || tOrigin > tHit) continue;
-                    success = tBeforeHit - tOrigin <= duration;
-                    usedFrame = applied;
-                    break;
+                    int orig = Engine.OriginOf(applied);
+                    if (orig > _moonSimOrigin && orig <= evalFrame && !map.ContainsKey(orig))
+                        map[orig] = applied;
+                }
+                pressesByChannel[channel] = map;
+            }
+
+            int simFrom = _moonSimOrigin + 1;
+            foreach (var (player, channel, slot, cooldown) in entries)
+            {
+                var sim = _moonSims[channel];
+                var presses = pressesByChannel[channel];
+                for (int orig = simFrom; orig <= evalFrame; orig++)
+                {
+                    float t = Engine.TimeAt(orig);
+                    if (float.IsNaN(t)) continue;
+                    if (sim.Deflecting)
+                    {
+                        if (t >= sim.EndTime) sim.Deflecting = false;
+                    }
+                    else if (t >= sim.NextValidTime && presses.TryGetValue(orig, out int applied))
+                    {
+                        sim.Deflecting = true;
+                        sim.EndTime = t + duration;
+                        sim.NextValidTime = t + duration + cooldown;
+                        sim.PressApplied = applied;
+                        sim.PressOrigin = orig;
+                        sim.UsedForCatch = false;
+                    }
                 }
 
-                if (!success && channel >= 0 && channel < _consumedDeflectOrigin.Length)
+                if (allowed != null && !allowed.Contains(slot)) continue;
+
+                bool success = sim.Deflecting && !sim.UsedForCatch;
+                if (success)
                 {
-                    float prevT = _consumedDeflectOrigin[channel];
-                    if (!float.IsNaN(prevT) && prevT <= tHit && tBeforeHit - prevT <= duration)
+                    sim.UsedForCatch = true;
+                    if (sim.PressApplied > hit)
                     {
-                        success = true;
-                        usedFrame = -1;
+                        Engine.Consume(sim.PressApplied, channel, interact);
+                        UI.TimingMeter.Press(UI.TimingMeter.NumberOf(player), sim.PressOrigin);
                     }
                 }
 
                 var existing = __0.GetResultForPlayer(player);
                 bool gameSaid = existing != null && existing.owner != null && existing.IsSuccess();
-                if (!success && gameSaid)
-                {
-                    success = true;
-                    usedFrame = -1;
-                    TimingCompensation.KeptByGame++;
-                }
-
-                if (success && usedFrame > hit)
-                {
-                    int origin = Engine.OriginOf(usedFrame);
-                    float tOrigin = Engine.TimeAt(origin);
-                    if (!float.IsNaN(tOrigin) && channel >= 0 && channel < _consumedDeflectOrigin.Length)
-                        _consumedDeflectOrigin[channel] = tOrigin;
-                    Engine.Consume(usedFrame, channel, interact);
-                    UI.TimingMeter.Press(UI.TimingMeter.NumberOf(player), origin);
-                }
-
                 if (success == gameSaid) continue;
+
                 var verdict = success ? EQTEResult.SuccessBeforeEvent : EQTEResult.FailDidNoPress;
                 TimingCompensation.SetResult(__0, player, verdict);
                 if (success) MoonerangUpgrades++;
-                int originLog = usedFrame >= 0 ? Engine.OriginOf(usedFrame) : -1;
-                Plugin.Log.LogInfo($"[timing] moonerang f{hit} player {player.id}: game={(gameSaid ? "success" : "fail")} → {verdict} (press f{usedFrame}, origin f{originLog})");
+                Plugin.Log.LogInfo($"[timing] moonerang f{hit} player {player.id}: game={(gameSaid ? "success" : "fail")} → {verdict} (press f{sim.PressApplied}, origin f{sim.PressOrigin})");
             }
+            if (evalFrame > _moonSimOrigin) _moonSimOrigin = evalFrame;
         }
         catch (Exception e)
         {
@@ -211,7 +307,38 @@ internal static class TimingCompensationMoves
         finally
         {
             if (allowed != null) TimingCompensation.Limit(__0, allowed, "moonerang");
+            _moonMeterGrades = UI.TimingMeter.Grades(__0, allowed);
         }
+    }
+
+    /// <summary>
+    /// Mirrors <c>DeflectMoonrangState.OnDeflectProjectile</c> and <c>MoonrangSpecialMove.ResetDeflectStates</c>
+    /// after a successful catch or free hit: resets the main player's cooldown to <c>t(hit)</c> and activates their
+    /// brief 0.1 s catch state if they weren't already deflecting (marked used so it doesn't count as a new press).
+    /// </summary>
+    private static void MoonerangDeflectPostfix(MoonrangSpecialMove __instance)
+    {
+        if (!Active || !NativeCode.Is<MoonrangSpecialMove>(__instance)) return;
+        try
+        {
+            var deflectState = __instance.moongirl?.stateMachine?.GetState<DeflectMoonrangState>();
+            if (deflectState == null || deflectState.Pointer != _moonStatePtr) return;
+            var mainPlayer = deflectState.combatActor?.Player;
+            if (mainPlayer == null) return;
+            int ch = InputOverride.ChannelOf(mainPlayer);
+            if (ch < 0 || ch >= _moonSims.Length) return;
+            float tHit = Engine.TimeAt(Engine.AppliedFrame);
+            if (float.IsNaN(tHit)) return;
+            var sim = _moonSims[ch];
+            sim.NextValidTime = tHit;
+            if (!sim.Deflecting)
+            {
+                sim.Deflecting = true;
+                sim.EndTime = tHit + 0.1f;
+                sim.UsedForCatch = true;
+            }
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[timing] moonerang deflect sync: {e.Message}"); }
     }
 
     // ---------------------------------------------------------------- Sunball & Solar Rain

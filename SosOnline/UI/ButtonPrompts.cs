@@ -29,6 +29,13 @@ namespace SosOnline.UI;
 /// for its last active controller answers with this PC's player's. Glyphs are local to each PC and nothing in the
 /// simulation reads them; Rewired's last active controller is already this PC's hardware, so nothing synced changes.
 /// Calls from anywhere else (input consumption, rumble) get the game's own answer. Outside a session nothing changes.
+///
+/// Why player-returning prompt helpers also need redirecting: <see cref="RemappableSpriteButton.GetPlayer"/>,
+/// <see cref="InputPrompt.GetPlayer"/>, and <see cref="InputManager.GetTextButtonImageTag"/>'s <c>specifiedPlayer</c>
+/// select which player's Rewired <c>controllers.maps</c> is queried for the controller's action bindings. When the
+/// host (P1) uses a gamepad while a friend (P2) opens the battle menu or turns boost on, <see cref="GetPlayer"/>
+/// still returned P2, who has no Joystick maps on this PC, so <c>maps.GetElementMapsWithAction</c> returned empty and
+/// <see cref="RemappableSpriteButton.ClearButtonSprite"/> cleared the glyph image to a solid white block.
 /// </summary>
 internal static class ButtonPrompts
 {
@@ -170,5 +177,57 @@ internal static class ButtonPrompts
         }
         catch { }
         Plugin.Log.LogInfo($"[prompts] {key}: player {askedId} has no device here; shows player {mine.id}'s {shown.type} ({shown.name})");
+    }
+
+    /// <summary>Last player redirect per prompt-map helper, logged once per player pair.</summary>
+    private static readonly Dictionary<string, (int fromId, int toId)> LastPlayer = new();
+
+    private static void LogPlayerRedirect(string what, Player from, Player mine)
+    {
+        int fromId = from?.id ?? -1;
+        if (fromId == mine.id) return;
+        var now = (fromId, mine.id);
+        if (LastPlayer.TryGetValue(what, out var was) && was == now) return;
+        LastPlayer[what] = now;
+        Plugin.Log.LogInfo($"[prompts] {what}: player {(from != null ? from.id.ToString() : "null")} -> player {mine.id} (controller maps)");
+    }
+
+    [HarmonyPatch(typeof(RemappableSpriteButton), nameof(RemappableSpriteButton.GetPlayer))]
+    private static class SpriteButtonPlayer
+    {
+        private static void Postfix(RemappableSpriteButton __instance, ref Player __result)
+        {
+            if (!InputOverride.Active || !NativeCode.Is<RemappableSpriteButton>(__instance)) return;
+            var mine = GameBridge.PlayerForSlot(Session.Instance.LocalSlot);
+            if (mine == null) return;
+            LogPlayerRedirect("RemappableSpriteButton.GetPlayer", __result, mine);
+            __result = mine;
+        }
+    }
+
+    [HarmonyPatch(typeof(InputPrompt), nameof(InputPrompt.GetPlayer))]
+    private static class InputPromptPlayer
+    {
+        private static void Postfix(InputPrompt __instance, ref Player __result)
+        {
+            if (!InputOverride.Active || !NativeCode.Is<InputPrompt>(__instance)) return;
+            var mine = GameBridge.PlayerForSlot(Session.Instance.LocalSlot);
+            if (mine == null) return;
+            LogPlayerRedirect("InputPrompt.GetPlayer", __result, mine);
+            __result = mine;
+        }
+    }
+
+    [HarmonyPatch(typeof(InputManager), nameof(InputManager.GetTextButtonImageTag), new[] { typeof(Controller), typeof(string), typeof(Player) })]
+    private static class TextButtonImageTagPlayer
+    {
+        private static void Prefix(InputManager __instance, ref Player specifiedPlayer)
+        {
+            if (!InputOverride.Active || !NativeCode.Is<InputManager>(__instance)) return;
+            var mine = GameBridge.PlayerForSlot(Session.Instance.LocalSlot);
+            if (mine == null) return;
+            if (specifiedPlayer != null) LogPlayerRedirect("InputManager.GetTextButtonImageTag", specifiedPlayer, mine);
+            specifiedPlayer = mine;
+        }
     }
 }

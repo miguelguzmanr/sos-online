@@ -73,12 +73,16 @@ internal static class TimingMeterMoves
         if (!NativeCode.Is<MoonrangSpecialMove>(__instance)) return;
         try
         {
+            var grades = TimingCompensationMoves.ConsumeMoonerangMeterGrades();
             // The catches before freeHits (the first two) are caught with no press; show them only when they ended the move.
             if (_hitsBefore < __instance.freeHits && _deflected) return;
-            var actor = __0?.currentPlayerTarget?.TryCast<PlayerCombatActor>() ?? __instance.moongirl?.TryCast<PlayerCombatActor>();
-            int number = TimingMeter.NumberOf(actor?.Player);
-            var grades = new List<TimingMeter.Grade>();
-            if (number > 0) grades.Add(new TimingMeter.Grade(number, _deflected, true));
+            if (grades == null || grades.Count == 0)
+            {
+                var actor = __0?.currentPlayerTarget?.TryCast<PlayerCombatActor>() ?? __instance.moongirl?.TryCast<PlayerCombatActor>();
+                int number = TimingMeter.NumberOf(actor?.Player);
+                grades = new List<TimingMeter.Grade>();
+                if (number > 0) grades.Add(new TimingMeter.Grade(number, _deflected, true));
+            }
             TimingMeter.Report(TimingMeter.Kind.Moonerang, TimingMeter.Now, float.NaN, float.NaN, grades);
         }
         catch (Exception e) { Plugin.Log.LogWarning($"[timingmeter] moonerang: {e.Message}"); }

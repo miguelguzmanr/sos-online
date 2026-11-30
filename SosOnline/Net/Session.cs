@@ -205,12 +205,14 @@ internal sealed partial class Session
     {
         w.Write(Engine.Running ? BattleTurns.OwnTurns : Settings.OwnTurns);
         w.Write((byte)(Engine.Running ? TeamTiming.Mode : Settings.TeamTiming));
+        w.Write(Engine.Running ? TeamTiming.Bonus : Settings.TeamBonus);
     }
 
     private static void ReadRules(BinaryReader r)
     {
         BattleTurns.SetRule(r.ReadBoolean());
         TeamTiming.SetRule((TeamTiming.Modes)r.ReadByte());
+        TeamTiming.SetBonus(r.ReadBoolean());
     }
 
     /// <summary>
@@ -232,6 +234,27 @@ internal sealed partial class Session
         }
         _area.LogTiming(frame, mode);
         Engine.Schedule(frame, () => TeamTiming.Apply(mode, frame));
+    }
+
+    /// <summary>
+    /// Host: Team Bonus changes. During co-op every PC switches on one scheduled frame (battles use it from the next
+    /// one on), and the area log keeps it so a catch-up replay switches on the same frame.
+    /// </summary>
+    public void SetTeamBonus(bool on)
+    {
+        Settings.TeamBonus = on;
+        if (!IsHost || !Engine.Running || Phase != Phase.Running) return;
+        int frame = FirstSafeFrame;
+        Plugin.Log.LogInfo($"[teamtiming] f{Engine.AppliedFrame} host sets bonus {on} at f{frame}");
+        foreach (var peer in _peers.Values.Where(p => !p.Pending))
+        {
+            var (w, ms) = Protocol.Begin(Msg.TeamBonus);
+            w.Write(frame);
+            w.Write(on);
+            Send(peer.Id, ms, true);
+        }
+        _area.LogBonus(frame, on);
+        Engine.Schedule(frame, () => TeamTiming.ApplyBonus(on, frame));
     }
 
     /// <summary>
@@ -1334,6 +1357,14 @@ internal sealed partial class Session
                 Engine.Schedule(at, () => TeamTiming.Apply(mode, at));
                 break;
             }
+            case Msg.TeamBonus:
+            {
+                int at = r.ReadInt32();
+                bool on = r.ReadBoolean();
+                if (!Engine.Running) break;
+                Engine.Schedule(at, () => TeamTiming.ApplyBonus(on, at));
+                break;
+            }
             case Msg.InputDelay:
             {
                 int at = r.ReadInt32();
@@ -1546,7 +1577,11 @@ internal sealed partial class Session
         // An area log from an earlier run counts frames of that run.
         if (IsHost) _area.Clear("a new run started");
         if (IsHost && !Engine.Running) BattleTurns.SetRule(Settings.OwnTurns);
-        if (IsHost && !Engine.Running) TeamTiming.SetRule(Settings.TeamTiming);
+        if (IsHost && !Engine.Running)
+        {
+            TeamTiming.SetRule(Settings.TeamTiming);
+            TeamTiming.SetBonus(Settings.TeamBonus);
+        }
         BattleTurns.Reset();
         TeamTiming.Reset();
         LevelUps.Reset();
@@ -1646,6 +1681,7 @@ internal sealed partial class Session
         DlcGate.Clear();
         BattleTurns.SetRule(false);
         TeamTiming.SetRule(TeamTiming.Modes.Original);
+        TeamTiming.SetBonus(false);
         TeamTiming.Reset();
         TimingCompensation.Reset();
         LevelUps.Reset();
@@ -2828,9 +2864,11 @@ internal sealed partial class Session
         var dlc = ReadDlc(r);
         bool ownTurns = r.ReadBoolean();
         var teamTiming = (TeamTiming.Modes)r.ReadByte();
+        bool teamBonus = r.ReadBoolean();
         if (Phase == Phase.Running) return;
         BattleTurns.SetRule(ownTurns);
         TeamTiming.SetRule(teamTiming);
+        TeamTiming.SetBonus(teamBonus);
         _awaitingMirrorReload = false;
         Plugin.Log.LogInfo($"[dropin] joining at f{at}, reload slot {saveSlot}, spawn {spawn}");
         BeginLockstep(seed, delay, occupied, at, playerIndex, double.NaN, () => { DlcGate.Apply(dlc, at); ReloadInPlace(at, saveSlot, spawn, timeBase); });
@@ -3132,14 +3170,16 @@ internal sealed partial class Session
         int saveSlot = r.ReadInt32();
         var party = PartySpawn.Read(r);
         int live = r.ReadInt32();
-        var (roster, characters, levelUps, additive, timingAtEntry, timing, delays) = AreaLog.ReadRoster(r);
+        var (roster, characters, levelUps, additive, timingAtEntry, timing, bonusAtEntry, bonuses, delays) = AreaLog.ReadRoster(r);
         var dlc = ReadDlc(r);
         bool ownTurns = r.ReadBoolean();
         r.ReadByte(); // the session's Team Timing now; the replay starts from the one at L (timingAtEntry)
+        r.ReadBoolean(); // the session's Team Bonus now; the replay starts from the one at L (bonusAtEntry)
         var encounter = EncounterPlayers.Read(r);
         if (Phase == Phase.Running) return;
         BattleTurns.SetRule(ownTurns);
         TeamTiming.SetRule(timingAtEntry);
+        TeamTiming.SetBonus(bonusAtEntry);
         _awaitingMirrorReload = false;
         bool rejoin = ResyncWaiting || _resyncing;
         Plugin.Log.LogInfo($"[catchup] start at f{L} (load {seq}, clock {clockBase:R}), {live - L} frames behind; save slot {saveSlot}, playing {string.Join(",", playing.Select(s => $"P{s + 1}"))}, party {party}{(rejoin ? "; rejoining after a divergence" : "")}");
@@ -3180,6 +3220,13 @@ internal sealed partial class Session
             var m = mode;
             Engine.Schedule(at, () => TeamTiming.Apply(m, at));
             Plugin.Log.LogInfo($"[catchup] replaying Team Timing change: {m} from f{at}");
+        }
+        foreach (var (frame, on) in bonuses)
+        {
+            int at = frame;
+            bool b = on;
+            Engine.Schedule(at, () => TeamTiming.ApplyBonus(b, at));
+            Plugin.Log.LogInfo($"[catchup] replaying Team Bonus change: {b} from f{at}");
         }
         foreach (var (frame, d) in delays)
         {

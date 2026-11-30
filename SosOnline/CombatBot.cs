@@ -37,7 +37,13 @@ internal static class CombatBot
     public static int SwitchEvery;
     /// <summary>--sosonline-botvary: periodically browse Skills / Combos and Boost during battle menus.</summary>
     public static bool VaryMoves;
-    private static int _menuPresses;
+    /// <summary>--sosonline-botboost: boost with live mana when this PC acts in CombatActionSelector.</summary>
+    public static bool BoostFirst;
+    /// <summary>--sosonline-botmoon=mash[:N]|timed:N|offset:N: cast Valere's Moonerang and test mashing (every N frames) or timed/offset presses before projectile arrival.</summary>
+    public static string MoonMode;
+    private static int _menuPresses, _boostCount;
+    private static int _lastMoonMash = -1000;
+    private static readonly System.Collections.Generic.HashSet<int> _moonPressedBounces = new();
 
     /// <summary>--sosonline-botlevelup=N: on a level-up bonus choice, this bot moves the cursor right N times before it
     /// confirms (-1: it only confirms, as on any menu). Two PCs with different N choose different stars, so the star
@@ -86,6 +92,57 @@ internal static class CombatBot
                         Plugin.Log.LogInfo($"[bot] block window seen f{_blockSeen}: pressed at origin f{origin} (applies f{frame})");
                     }
                 }
+            }
+        }
+
+        if (!string.IsNullOrEmpty(MoonMode))
+        {
+            var moonMove = Object.FindObjectsOfType<MoonrangSpecialMove>().FirstOrDefault(m => m != null && m.isActiveAndEnabled);
+            var proj = moonMove?.moonrangProjectileInstance;
+            if (moonMove != null && proj == null)
+            {
+                // Moonerang waits for Interact to dismiss its instruction prompt and throw.
+                timedPhase = true;
+                if (moonMove.moongirl?.Player?.id == me.id && (frame - Phase) % 45 == 0)
+                {
+                    Press(snap, "Interact");
+                    Plugin.Log.LogInfo($"[bot] f{frame} moonerang throw (Interact)");
+                }
+            }
+            else if (proj != null && proj.currentPlayerTarget != null)
+            {
+                timedPhase = true;
+                int origin = Session.Instance.Engine.AppliedFrame + 1;
+                if (MoonMode.StartsWith("mash", System.StringComparison.OrdinalIgnoreCase))
+                {
+                    int period = 4;
+                    var parts = MoonMode.Split(':');
+                    if (parts.Length > 1 && int.TryParse(parts[1], out int p)) period = System.Math.Max(1, p);
+                    if (origin - _lastMoonMash >= period)
+                    {
+                        _lastMoonMash = origin;
+                        Press(snap, "Interact");
+                    }
+                }
+                else if (MoonMode.Contains(':'))
+                {
+                    var parts = MoonMode.Split(':');
+                    if (parts.Length == 2 && int.TryParse(parts[1], out int framesBefore))
+                    {
+                        float eta = proj.GetExpectedTimeToReachPlayer(proj.currentPlayerTarget);
+                        int framesLeft = Mathf.RoundToInt(eta * 60f);
+                        int bounceKey = proj.BounceCount * 100 + moonMove.hitCount;
+                        if (eta > 0f && framesLeft <= framesBefore && _moonPressedBounces.Add(bounceKey))
+                        {
+                            Press(snap, "Interact");
+                            Plugin.Log.LogInfo($"[bot] moonerang bounce={proj.BounceCount} hits={moonMove.hitCount}: pressed at origin f{origin} (applies f{frame}, eta={eta:F4}s ~{framesLeft}f)");
+                        }
+                    }
+                }
+            }
+            else if (_moonPressedBounces.Count > 0)
+            {
+                _moonPressedBounces.Clear();
             }
         }
 
@@ -151,9 +208,77 @@ internal static class CombatBot
                 }
                 Plugin.Log.LogInfo($"[bot] f{frame} cycle move");
             }
+            else if (!string.IsNullOrEmpty(MoonMode))
+            {
+                var selector = Object.FindObjectsOfType<CombatActionSelector>().FirstOrDefault(s => s != null && s.isActiveAndEnabled);
+                var battleMenu = selector?.battleCommandsSelector;
+                var skillMenu = selector?.specialMoveSelector;
+                bool isValere = string.Equals(selector?.CurrentActor?.characterDefinitionId?.characterId, "VALERE", System.StringComparison.OrdinalIgnoreCase);
+                if (isValere && skillMenu != null && skillMenu.gameObject.activeInHierarchy && skillMenu.hasFocus && skillMenu.items != null)
+                {
+                    int targetIdx = -1;
+                    for (int i = 0; i < skillMenu.items.Count; i++)
+                    {
+                        var def = skillMenu.items[i]?.TryCast<SpecialMoveSelectorItem>()?.playerCombatMoveDefinition;
+                        string n = (def?.name ?? "") + "|" + (def?.combatMovePrefab?.name ?? "");
+                        if (n.Contains("Moonrang", System.StringComparison.OrdinalIgnoreCase)) { targetIdx = i; break; }
+                    }
+                    if (targetIdx >= 0 && skillMenu.SelectedItemIndex != targetIdx)
+                    {
+                        int dir = targetIdx > skillMenu.SelectedItemIndex ? -1 : 1;
+                        MoveVertical(snap, dir);
+                        Plugin.Log.LogInfo($"[bot] f{frame} Valere skill idx {skillMenu.SelectedItemIndex} -> {targetIdx}");
+                    }
+                    else Press(snap, "UI_Confirm");
+                }
+                else if (isValere && battleMenu != null && battleMenu.gameObject.activeInHierarchy && battleMenu.hasFocus && battleMenu.items != null)
+                {
+                    int targetIdx = -1;
+                    for (int i = 0; i < battleMenu.items.Count; i++)
+                    {
+                        var cmd = battleMenu.items[i]?.TryCast<BattleCommandSelectorItem>()?.battleCommandDefinition;
+                        if (cmd?.TryCast<SelectSpecialMoveBattleCommand>() != null) { targetIdx = i; break; }
+                    }
+                    if (targetIdx >= 0 && battleMenu.SelectedItemIndex != targetIdx)
+                    {
+                        int dir = targetIdx > battleMenu.SelectedItemIndex ? -1 : 1;
+                        MoveVertical(snap, dir);
+                        Plugin.Log.LogInfo($"[bot] f{frame} Valere cmd idx {battleMenu.SelectedItemIndex} -> {targetIdx}");
+                    }
+                    else Press(snap, "UI_Confirm");
+                }
+                else
+                {
+                    Press(snap, "UI_Confirm");
+                }
+            }
+            else if (BoostFirst && _boostCount < 2)
+            {
+                var selector = Object.FindObjectsOfType<CombatActionSelector>().FirstOrDefault(s => s != null && s.isActiveAndEnabled);
+                if (selector != null && selector.CurrentActor?.Player?.id == me.id && selector.AbsorbShouldBeVisible())
+                {
+                    _boostCount++;
+                    Press(snap, "Combat_Boost");
+                    Plugin.Log.LogInfo($"[bot] f{frame} boost ({_boostCount})");
+                }
+                else
+                {
+                    Press(snap, "UI_Confirm");
+                }
+            }
             else Press(snap, "UI_Confirm");
         }
         return snap;
+    }
+
+    private static void MoveVertical(InputSnapshot snap, int dir)
+    {
+        int v = ActionTable.IndexOf("UIMoveVertical");
+        if (v < 0) return;
+        float val = dir < 0 ? -1f : 1f;
+        snap.Axis[v] = InputSnapshot.Quantize(val);
+        snap.AxisRaw[v] = InputSnapshot.Quantize(val);
+        snap.Bits[v] |= dir < 0 ? (ActionBits.Button | ActionBits.ButtonDown | ActionBits.NegButton) : (ActionBits.Button | ActionBits.ButtonDown);
     }
 
     private static void Press(InputSnapshot snap, string action)

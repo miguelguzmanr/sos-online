@@ -175,6 +175,8 @@ internal static class TestHarness
         if (Args.TryGetValue("readprobe", out var rp)) { var r = rp.Split(','); Lockstep.InputOverride.ReadProbeFrom = int.Parse(r[0]); Lockstep.InputOverride.ReadProbeTo = int.Parse(r[1]); }
         if (Args.TryGetValue("botswitch", out var bsw)) CombatBot.SwitchEvery = int.Parse(bsw);
         if (Args.ContainsKey("botvary")) CombatBot.VaryMoves = true;
+        if (Args.ContainsKey("botboost")) CombatBot.BoostFirst = true;
+        if (Args.TryGetValue("botmoon", out var bm)) CombatBot.MoonMode = bm;
         if (Args.TryGetValue("lag", out var lag)) Net.UdpTransport.LagMs = int.Parse(lag);
         if (Args.TryGetValue("jitter", out var jit)) Net.UdpTransport.JitterMs = int.Parse(jit);
         if (Args.TryGetValue("spikes", out var spk)) Net.UdpTransport.SpikePercent = int.Parse(spk);
@@ -279,6 +281,35 @@ internal static class TestHarness
     }
     private static int _tfStep;
     private static double _tfAt;
+    private static int _pnStep;
+    private static double _pnAt;
+
+    /// <summary>
+    /// --sosonline-popupnav: on the title screen's Online page, opens "Restart the game now?" (Restart | Back), moves
+    /// the cursor right, then left, as the pad would, and logs the buttons' and cursor's layout and screenshots
+    /// (ui-popupnav-N) after each step; then Back and quit.
+    /// </summary>
+    private static void PopupNavTest()
+    {
+        double now = Time.realtimeSinceStartupAsDouble;
+        if (_pnStep == 0) { if (!GameBridge.AtTitleScreen) return; _pnStep = 1; _pnAt = now + 5; return; }
+        if (now < _pnAt) return;
+        switch (_pnStep)
+        {
+            case 1: ShowTitleChoices(GameBridge.FindTitleScreen()); _pnAt = now + 2; break;
+            case 2: UI.NativeMenus.OpenTitleMenu(); _pnAt = now + 2; break;
+            case 3: UI.NativeMenus.Popup("Restart the game now?", "Restart", "Back", i => Plugin.Log.LogInfo($"[test] popupnav answered {i}")); _pnAt = now + 2; break;
+            case 4: UI.NativeMenus.LogPopupLayout("opened"); Shot("ui-popupnav-1"); _pnAt = now + 1; break;
+            case 5: UI.NativeMenus.TestMovePopup(UnityEngine.EventSystems.MoveDirection.Right); _pnAt = now + 1; break;
+            case 6: UI.NativeMenus.LogPopupLayout("after right"); Shot("ui-popupnav-2"); _pnAt = now + 1; break;
+            case 7: UI.NativeMenus.TestMovePopup(UnityEngine.EventSystems.MoveDirection.Left); _pnAt = now + 1; break;
+            case 8: UI.NativeMenus.LogPopupLayout("after left"); Shot("ui-popupnav-3"); _pnAt = now + 1; break;
+            case 9: UI.NativeMenus.TestPressBack(); _pnAt = now + 2; break;
+            default: Plugin.Log.LogInfo("[test] popupnav done"); Application.Quit(); break;
+        }
+        _pnStep++;
+    }
+
     private static int _ucStep;
     private static int _vsStep;
     private static double _vsAt;
@@ -441,6 +472,7 @@ internal static class TestHarness
         if (Args.ContainsKey("titleoptions")) TitleOptionsTest();
         UI.NativeMenus.TestAnswerTick();
         if (Args.ContainsKey("updatecheck")) UpdateCheckTest();
+        if (Args.ContainsKey("popupnav")) PopupNavTest();
         if (Args.ContainsKey("versionshot")) VersionShotTest();
         if (Args.ContainsKey("onlineshot")) OnlineShotTest();
         if (Args.ContainsKey("titlebarshot")) TitleBarShotTest();
@@ -695,6 +727,65 @@ internal static class TestHarness
         if (canvas != null) Plugin.Log.LogInfo($"[uiprobe] canvas {canvas.renderMode} scale={canvas.scaleFactor} ref={canvas.GetComponent<UnityEngine.UI.CanvasScaler>()?.referenceResolution} size={canvas.pixelRect}");
     }
 
+    /// <summary>
+    /// --sosonline-blankprobe=F,…: logs everything visible that would draw as a plain block: UI images with no sprite,
+    /// raw images with no texture, sprite renderers and particles whose material has no texture. With the object's
+    /// path and screen position, then a screenshot (blankprobe-F).
+    /// </summary>
+    private static void ProbeBlank(int frame)
+    {
+        int n = 0;
+        string Where(Vector3 world, Camera cam)
+        {
+            if (cam == null) return $"world {world.x:F1},{world.y:F1}";
+            var s = cam.WorldToScreenPoint(world);
+            return $"screen {s.x:F0},{s.y:F0}";
+        }
+        try
+        {
+            foreach (var img in UnityEngine.Object.FindObjectsOfType<UnityEngine.UI.Image>())
+            {
+                if (img == null || !img.isActiveAndEnabled || img.sprite != null || img.color.a < 0.05f) continue;
+                var canvas = img.canvas;
+                var cam = canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay ? canvas.worldCamera : null;
+                var rt = img.rectTransform.rect;
+                n++;
+                Plugin.Log.LogInfo($"[blankprobe] f{frame} image without sprite: {NodePath(img.transform, null)} {rt.width:F0}x{rt.height:F0} color={img.color} mat={img.material?.name} canvas={canvas?.name}/{canvas?.renderMode} {(cam == null && canvas != null && canvas.renderMode == RenderMode.ScreenSpaceOverlay ? $"screen {img.transform.position.x:F0},{img.transform.position.y:F0}" : Where(img.transform.position, cam))}");
+            }
+            foreach (var raw in UnityEngine.Object.FindObjectsOfType<UnityEngine.UI.RawImage>())
+            {
+                if (raw == null || !raw.isActiveAndEnabled || raw.texture != null || raw.color.a < 0.05f) continue;
+                n++;
+                Plugin.Log.LogInfo($"[blankprobe] f{frame} raw image without texture: {NodePath(raw.transform, null)} color={raw.color}");
+            }
+            var main = Camera.main;
+            foreach (var r in UnityEngine.Object.FindObjectsOfType<Renderer>())
+            {
+                if (r == null || !r.enabled || !r.isVisible || !r.gameObject.activeInHierarchy) continue;
+                string what = null;
+                if (r.TryCast<SpriteRenderer>() is { } sr)
+                {
+                    if (sr.sprite == null) continue; // draws nothing
+                    var m = sr.sharedMaterial;
+                    if (m == null) what = "sprite renderer without material";
+                }
+                else if (r.TryCast<ParticleSystemRenderer>() is { } pr)
+                {
+                    var m = pr.sharedMaterial;
+                    if (m == null) what = "particles without material";
+                    else if (m.HasProperty("_MainTex") && m.mainTexture == null) what = $"particles without texture (mat {m.name}, shader {m.shader?.name})";
+                }
+                if (what == null) continue;
+                n++;
+                Plugin.Log.LogInfo($"[blankprobe] f{frame} {what}: {NodePath(r.transform, null)} {Where(r.bounds.center, main)}");
+            }
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[blankprobe] {e.Message}"); }
+        if (n == 0) return;
+        Plugin.Log.LogInfo($"[blankprobe] f{frame}: {n} blank graphic(s)");
+        Shot($"blankprobe-f{frame}");
+    }
+
     /// <summary>--sosonline-spritedump=F,…: logs every loaded sprite (name, texture, size) once per name.</summary>
     private static void DumpSprites(int frame)
     {
@@ -708,6 +799,43 @@ internal static class TestHarness
         Plugin.Log.LogInfo($"[spritedump] f{frame}: {n} new sprites");
     }
     private static readonly HashSet<string> _dumpedSprites = new();
+    private static bool _combatValuesLogged;
+
+    /// <summary>--sosonline-combatvalues: logs GlobalCombatSettings, special-move/heal team multipliers, triple-block flags, and DeflectMoonrangState fields on the first battle frame.</summary>
+    private static void LogCombatValues(int frame)
+    {
+        try
+        {
+            var gcs = GameBridge.Combat?.globalCombatSettings ?? Resources.FindObjectsOfTypeAll<GlobalCombatSettings>().FirstOrDefault();
+            if (gcs != null)
+                Plugin.Log.LogInfo($"[combatvalues] f{frame} GlobalCombatSettings: basicHit={gcs.basicAttackTimedHitMultiplier} basicBonus={gcs.basicAttackAdditionalTimedHitMultiplierBonus} block={gcs.timedBlockMultiplier} doubleBlockBonus={gcs.doubleBlockMultiplierBonus} blockWin={gcs.timedBlockWindowDuration} blockCd={gcs.blockCooldown} beforeHit={gcs.beforeTimedHitWindow} afterHit={gcs.afterTimedHitWindow} atkCd={gcs.attackInputCooldown}");
+            else
+                Plugin.Log.LogWarning($"[combatvalues] f{frame} GlobalCombatSettings not found");
+
+            foreach (var d in Resources.FindObjectsOfTypeAll<DeflectMoonrangState>())
+                Plugin.Log.LogInfo($"[combatvalues] DeflectMoonrangState({d.name}): deflectWin={d.deflectWindowDuration} deflectCd={d.deflectCooldown} endAnimLeft={d.blockTimeLeftToEndDeflectAnimation} coopRedPerHit={d.coopTimedHitWindowMultiplierReductionPerHit}");
+
+            var dmgValues = Resources.FindObjectsOfTypeAll<PlayerSpecialMoveDamage>()
+                .Select(x => $"{x.name}:qte={x.qteSuccessMultiplier}/bonus={x.additionalTimedHitQteSuccessMultiplierBonus}")
+                .Distinct().OrderBy(x => x).ToList();
+            Plugin.Log.LogInfo($"[combatvalues] PlayerSpecialMoveDamage ({dmgValues.Count}): {string.Join(", ", dmgValues)}");
+
+            var healValues = Resources.FindObjectsOfTypeAll<PlayerSpecialMoveHealEffect>()
+                .Select(x => $"{x.name}:qte={x.qteSuccessMultiplier}/bonus={x.additionalTimedHitQteSuccessMultiplierBonus}")
+                .Distinct().OrderBy(x => x).ToList();
+            Plugin.Log.LogInfo($"[combatvalues] PlayerSpecialMoveHealEffect ({healValues.Count}): {string.Join(", ", healValues)}");
+
+            var resValues = Resources.FindObjectsOfTypeAll<PlayerHealOrResurrect>()
+                .Select(x => $"{x.name}:qte={x.qteSuccessMultiplier}/bonus={x.additionalTimedHitQteSuccessMultiplierBonus}")
+                .Distinct().OrderBy(x => x).ToList();
+            Plugin.Log.LogInfo($"[combatvalues] PlayerHealOrResurrect ({resValues.Count}): {string.Join(", ", resValues)}");
+
+            var cdAll = Resources.FindObjectsOfTypeAll<CombatDamage>();
+            int tripleTrue = cdAll.Count(c => c.tripleBlocksCancelDamage), tripleFalse = cdAll.Count(c => !c.tripleBlocksCancelDamage);
+            Plugin.Log.LogInfo($"[combatvalues] CombatDamage tripleBlocksCancelDamage: true={tripleTrue}, false={tripleFalse} (sample true: {string.Join(", ", cdAll.Where(c => c.tripleBlocksCancelDamage).Select(c => c.name).Take(8))})");
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[combatvalues] {e.Message}"); }
+    }
 
     private static string Snip(string text)
     {
@@ -1004,7 +1132,26 @@ internal static class TestHarness
                 Plugin.Log.LogInfo($"[test] f{frame} pause screen: choose '{label}' -> {(UI.LocalPause.ChooseForTest(label) ? "done" : "not on the open page")}");
             }
         if (At("uiprobe", frame)) ProbeUi(frame);
+        if (Args.TryGetValue("blankprobe", out var bp) && bp.Split(',').Contains(frame.ToString())) ProbeBlank(frame);
+        // --sosonline-boostat=F:LEVEL,…: on frame F every party member in battle shows boost LEVEL (the game's own
+        // boost visuals, through CombatBoostLevelController.SetBoostLevel; pass it to every instance).
+        if (Args.TryGetValue("boostat", out var ba))
+            foreach (var item in ba.Split(','))
+            {
+                var parts = item.Split(':');
+                if (parts.Length != 2 || !int.TryParse(parts[0], out int bf) || bf != frame || !int.TryParse(parts[1], out int level)) continue;
+                foreach (var c in UnityEngine.Object.FindObjectsOfType<CombatBoostLevelController>())
+                {
+                    try
+                    {
+                        c.SetBoostLevel(level);
+                        Plugin.Log.LogInfo($"[test] f{frame} boost {c.owner?.gameObject.name} to {level}: level={c.GetBoostLevel()} boosted={c.IsBoosted()}");
+                    }
+                    catch (Exception e) { Plugin.Log.LogWarning($"[test] f{frame} boost {c.gameObject.name} failed: {e.Message}"); }
+                }
+            }
         if (Args.TryGetValue("spritedump", out var sd) && sd.Split(',').Contains(frame.ToString())) DumpSprites(frame);
+        if (Args.ContainsKey("combatvalues") && !_combatValuesLogged && GameBridge.InBattle) { _combatValuesLogged = true; LogCombatValues(frame); }
         // --sosonline-turncmd=F:1|2,…: the host takes over (1) or passes (2) the current battle turn on frame F.
         // --sosonline-removeat=F:SLOT: the host removes that slot's player on frame F.
         // --sosonline-delayat=F:D,…: the host changes Input Delay to D frames on frame F, as from its pause screen.
@@ -1028,6 +1175,17 @@ internal static class TestHarness
             {
                 Plugin.Log.LogInfo($"[test] f{frame} teamtimingat {tm}");
                 Session.Instance.SetTeamTiming(tm);
+            }
+        }
+        // --sosonline-teambonusat=F:0|1: the host changes Team Bonus on frame F, as from its pause screen.
+        if (Args.TryGetValue("teambonusat", out var tb))
+        {
+            var parts = tb.Split(':');
+            if (parts.Length == 2 && int.TryParse(parts[0], out int bf) && bf == frame)
+            {
+                bool on = parts[1] != "0" && !parts[1].Equals("false", StringComparison.OrdinalIgnoreCase);
+                Plugin.Log.LogInfo($"[test] f{frame} teambonusat {on}");
+                Session.Instance.SetTeamBonus(on);
             }
         }
         if (At("assigntest", frame))

@@ -59,6 +59,7 @@
     <Reference Include="$(Interop)\UnityEngine.UI.dll" Private="false" />
     <Reference Include="$(Interop)\UnityEngine.AnimationModule.dll" Private="false" />
     <Reference Include="$(Interop)\UnityEngine.UIModule.dll" Private="false" />
+    <Reference Include="$(Interop)\UnityEngine.ParticleSystemModule.dll" Private="false" />
     <Reference Include="$(Interop)\Unity.TextMeshPro.dll" Private="false" />
     <Reference Include="$(Interop)\Assembly-CSharp.dll" Private="false" />
   </ItemGroup>

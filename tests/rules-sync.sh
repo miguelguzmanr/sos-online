@@ -15,9 +15,9 @@ cd "$(dirname "$0")/.." || exit 1
 SAVES="$LOCALAPPDATA/../LocalLow/Sabotage Studio/Sea of Stars"
 if tasklist | grep -qi SeaOfStars; then echo "Sea of Stars is running: close it first"; exit 1; fi
 
-TURNS=${TURNS:-0} TEAM=${TEAM:-none} TEAM2=${TEAM2:-hitsonly} CHANGE=${CHANGE:-1200}
+TURNS=${TURNS:-0} TEAM=${TEAM:-none} TEAM2=${TEAM2:-hitsonly} BONUS=${BONUS:-0} BONUS2=${BONUS2:-1} CHANGE=${CHANGE:-1200}
 DELAYAT=${DELAYAT:-}
-R="--sosonline-ownturns=$TURNS --sosonline-teamtiming=$TEAM --sosonline-teamtimingat=$CHANGE:$TEAM2${DELAYAT:+ --sosonline-delayat=$DELAYAT}"
+R="--sosonline-ownturns=$TURNS --sosonline-teamtiming=$TEAM --sosonline-teamtimingat=$CHANGE:$TEAM2 --sosonline-teambonus=$BONUS --sosonline-teambonusat=$CHANGE:$BONUS2${DELAYAT:+ --sosonline-delayat=$DELAYAT}"
 CASES=${*:-catchup reload two-door reconnect resync}
 FAILED=""
 
@@ -27,9 +27,9 @@ clean() {
 }
 
 check() {
-  python3 - "$O" "$1" "$TURNS" "$TEAM" "$TEAM2" <<'PY'
+  python3 - "$O" "$1" "$TURNS" "$TEAM" "$TEAM2" "$BONUS" "$BONUS2" <<'PY'
 import sys, re, glob, os
-O, name, turns, team, team2 = sys.argv[1:]
+O, name, turns, team, team2, bonus, bonus2 = sys.argv[1:]
 def load(p):
     d = {}
     for line in open(p, encoding='utf-8'):
@@ -45,7 +45,9 @@ def strip_delay(v):
 values = sorted(set(strip_delay(v) for v in host.values() if v))
 want_turns = "custom" if turns != "0" else "original"
 names = {m.lower(): m for m in ("Original", "HitsOnly", "None")}
-want = {f"turns {want_turns}, timing {names[team]}/{names[team]}", f"turns {want_turns}, timing {names[team2]}/{names[team2]}"}
+b1 = "on" if bonus != "0" else "off"
+b2 = "on" if bonus2 != "0" else "off"
+want = {f"turns {want_turns}, timing {names[team]}/{names[team]}, bonus {b1}/{b1}", f"turns {want_turns}, timing {names[team2]}/{names[team2]}, bonus {b2}/{b2}"}
 if None in host.values(): print(f"{name}: host snapshots without rules"); ok = False
 if set(values) != want:
     print(f"{name}: host rules {values}, expected {sorted(want)}"); ok = False
