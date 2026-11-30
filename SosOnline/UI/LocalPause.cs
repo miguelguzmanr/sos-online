@@ -36,7 +36,7 @@ internal static class LocalPause
     private static Page _page;
     private static Page _returnFrom;
     private static int _cursor;
-    private static int _start = -2, _confirm, _back, _vertical, _horizontal;
+    private static int _start = -2, _confirm, _back, _vertical;
 
     /// <summary>Actions held when the screen closed: kept out of the input until released, so they don't arrive as new presses.</summary>
     private static readonly HashSet<int> _held = new();
@@ -48,7 +48,6 @@ internal static class LocalPause
         _confirm = ActionTable.IndexOf("UI_Confirm");
         _back = ActionTable.IndexOf("UI_Back");
         _vertical = ActionTable.IndexOf("UIMoveVertical");
-        _horizontal = ActionTable.IndexOf("UIMoveHorizontal");
     }
 
     /// <summary>
@@ -170,13 +169,9 @@ internal static class LocalPause
     private sealed class Entry
     {
         public string Label;
-        public System.Func<string> Value;
         public System.Action Action;
-        public System.Action<int> Change;
         /// <summary>Shown under the list while the cursor is on it, instead of the page's hint.</summary>
         public string Hint;
-        /// <summary>A setting fixed while co-op runs: its value shows, but it can't change.</summary>
-        public bool Locked;
     }
 
     /// <summary>
@@ -375,13 +370,6 @@ internal static class LocalPause
             if (_cursor != was) Sound(u => u.PlaySelectSFX());
             var e = entries[Mathf.Clamp(_cursor, 0, entries.Count - 1)];
             _cursorLabel = e.Label;
-            if (e.Change != null)
-            {
-                if (Down(raw, _horizontal) || Repeat(raw, _horizontal, false)) e.Change(1);
-                else if (NegDown(raw, _horizontal) || Repeat(raw, _horizontal, true)) e.Change(-1);
-            }
-            // A setting with a few values also moves on with Confirm, as on the title screen.
-            if (Down(raw, _confirm) && e.Action == null && e.Change != null && e.Hint != null && !e.Locked) e.Change(1);
             if (Down(raw, _confirm) && e.Action != null)
             {
                 Plugin.Log.LogInfo($"[localpause] f{Session.Instance.Engine.AppliedFrame} chose {e.Label}");
@@ -398,17 +386,12 @@ internal static class LocalPause
         catch (System.Exception e) { Plugin.Log.LogWarning($"[localpause] sound: {e.Message}"); }
     }
 
-    /// <summary>A held direction repeats (Rewired's repeat state), so a slider can be swept by holding.</summary>
-    private static bool Repeat(InputSnapshot s, int action, bool negative) =>
-        action >= 0 && (s.Bits[action] & (negative ? ActionBits.NegRepeating : ActionBits.Repeating)) != 0
-        && (s.Bits[action] & (negative ? ActionBits.NegButtonDown : ActionBits.ButtonDown)) == 0;
-
     // ------------------------------------------------------------------ screen (canvas)
 
     private static Canvas _canvas;
     private static RectTransform _panel;
     private static TMPro.TextMeshProUGUI _title, _hint;
-    private static readonly List<(RectTransform row, UnityEngine.UI.Image cursor, TMPro.TextMeshProUGUI text, TMPro.TextMeshProUGUI value)> _rows = new();
+    private static readonly List<(RectTransform row, UnityEngine.UI.Image cursor, TMPro.TextMeshProUGUI text)> _rows = new();
     private static string _shown;
     private static RectTransform _separator2;
 
@@ -423,7 +406,7 @@ internal static class LocalPause
 
         var entries = Entries();
         KeepCursor(entries);
-        string key = $"{_page}|{_cursor}|{string.Join("|", entries.ConvertAll(e => e.Label + "=" + e.Value?.Invoke()))}";
+        string key = $"{_page}|{_cursor}|{string.Join("|", entries.ConvertAll(e => e.Label))}";
         if (key == _shown) return;
         _shown = key;
 
@@ -438,10 +421,8 @@ internal static class LocalPause
             _rows[i].row.gameObject.SetActive(on);
             if (!on) continue;
             _rows[i].text.text = GameUi.Drawable(entries[i].Label);
-            string value = entries[i].Value?.Invoke();
-            _rows[i].value.text = string.IsNullOrEmpty(value) ? "" : GameUi.Drawable(entries[i].Locked ? value : $"< {value} >");
             _rows[i].cursor.gameObject.SetActive(i == _cursor);
-            _rows[i].text.color = _rows[i].value.color = i == _cursor ? GameUi.TextMain : GameUi.TextSecondary;
+            _rows[i].text.color = i == _cursor ? GameUi.TextMain : GameUi.TextSecondary;
         }
         float y = Top + entries.Count * RowH + 2;
         GameUi.Place(_separator2, 6, y, W - 12, 6);
@@ -473,7 +454,7 @@ internal static class LocalPause
         _ => "Only you are paused. The game keeps running.",
     };
 
-    private static (RectTransform, UnityEngine.UI.Image, TMPro.TextMeshProUGUI, TMPro.TextMeshProUGUI) Row(int i)
+    private static (RectTransform, UnityEngine.UI.Image, TMPro.TextMeshProUGUI) Row(int i)
     {
         var row = GameUi.Rect(_panel, "Row" + i);
         GameUi.Place(row, 6, Top + i * RowH, W - 12, RowH - 2);
@@ -483,11 +464,7 @@ internal static class LocalPause
         text.enableWordWrapping = false;
         GameUi.Stretch(text.rectTransform);
         text.rectTransform.offsetMin = new Vector2(Pad - 6, 0);
-        var value = GameUi.Text(row, "Value", false, TMPro.TextAlignmentOptions.Right);
-        value.enableWordWrapping = false;
-        GameUi.Stretch(value.rectTransform);
-        value.rectTransform.offsetMax = new Vector2(-(Pad - 6), 0);
-        return (row, cursor, text, value);
+        return (row, cursor, text);
     }
 
     private static void Build()
@@ -519,10 +496,7 @@ internal static class LocalPause
         var s = Session.Instance;
         var lines = new List<string> { Title(s), EntryHint(entries) ?? Hint(s) };
         for (int i = 0; i < entries.Count; i++)
-        {
-            string value = entries[i].Value?.Invoke();
-            lines.Add((i == _cursor ? "> " : "   ") + entries[i].Label + (string.IsNullOrEmpty(value) ? "" : $": {value}"));
-        }
+            lines.Add((i == _cursor ? "> " : "   ") + entries[i].Label);
         string text = string.Join("\n", lines);
         _style ??= new GUIStyle(GUI.skin.box) { fontSize = 18, alignment = TextAnchor.MiddleLeft, padding = new RectOffset(20, 20, 12, 12) };
         float w = 420, h = _style.CalcHeight(new GUIContent(text), w) + 4;
