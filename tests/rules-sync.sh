@@ -51,7 +51,8 @@ want = {f"turns {want_turns}, timing {names[team]}/{names[team]}, bonus {b1}/{b1
 if None in host.values(): print(f"{name}: host snapshots without rules"); ok = False
 if set(values) != want:
     print(f"{name}: host rules {values}, expected {sorted(want)}"); ok = False
-for p in sorted(glob.glob(f"{O}/state-271*.log")):
+# Only this case's instances (the ones deleted before it): other tests leave state logs on other ports.
+for p in sorted(glob.glob(f"{O}/state-2710?.log")):
     port = p[-9:-4]
     if port == "27100": continue
     g = load(p)
