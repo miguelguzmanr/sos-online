@@ -27,7 +27,7 @@ internal static class LocalPause
     /// <summary>"Pause for everyone" chosen: the next captured input of this PC's slot carries a pause press.</summary>
     private static bool _forwardStart;
 
-    private enum Page { Main, Options, ConfirmLeave, ConfirmReturn, NoSave, Battle, Players, ConfirmRemove, HostSettings }
+    private enum Page { Main, ConfirmLeave, ConfirmReturn, NoSave, Battle, Players, ConfirmRemove }
 
     /// <summary>The player <see cref="Page.ConfirmRemove"/> asks about.</summary>
     private static int _removeSlot = -1;
@@ -69,7 +69,6 @@ internal static class LocalPause
         if (IsOpen && _page == Page.Battle && !GameBridge.InBattle) Close("the battle ended");
         if (IsOpen && _page == Page.ConfirmRemove && !RemovableSlots(s).Contains(_removeSlot)) GoTo(Page.Players);
         if (IsOpen && _page == Page.Players && !s.Peers.Any()) GoTo(_playersFrom);
-        if (IsOpen && _page == Page.HostSettings && !s.IsHost) GoTo(Page.Main);
 
         if (!IsOpen && own && _forwardStart)
         {
@@ -131,6 +130,7 @@ internal static class LocalPause
         if (!IsOpen) return;
         raw ??= _raw;
         IsOpen = false;
+        ModOptionsScreen.Close("pause screen closed");
         _held.Clear();
         if (raw != null)
             for (int i = 0; i < raw.Bits.Length; i++)
@@ -144,6 +144,7 @@ internal static class LocalPause
     public static void Reset()
     {
         IsOpen = false;
+        ModOptionsScreen.Close("co-op stopped");
         _forwardStart = false;
         _held.Clear();
     }
@@ -268,93 +269,31 @@ internal static class LocalPause
                 if (!GameBridge.InBattle)
                     list.Add(new Entry { Label = "Pause for Everyone", Action = () => { Close("pause for everyone"); _forwardStart = true; } });
                 break;
-            case Page.Options:
-                if (LocalOptions.Available)
-                    foreach (var (field, label) in LocalOptions.Rows)
-                    {
-                        var f = field;
-                        list.Add(new Entry { Label = label, Value = () => LocalOptions.Value(f), Change = dir => LocalOptions.Change(f, dir) });
-                    }
-                list.Add(new Entry
-                {
-                    Label = SettingLabels.StatusBar,
-                    Hint = SettingLabels.Help(SettingLabels.StatusBar),
-                    Value = () => Settings.StatusBar.ToString(),
-                    Change = dir => Settings.StatusBar = SettingLabels.NextStatusBar(Settings.StatusBar, dir),
-                });
-                list.Add(new Entry
-                {
-                    Label = SettingLabels.TimingMeter,
-                    Hint = SettingLabels.Help(SettingLabels.TimingMeter),
-                    Value = () => SettingLabels.OnOff(Settings.TimingMeter),
-                    Change = _ => Settings.TimingMeter = !Settings.TimingMeter,
-                });
-                list.Add(new Entry { Label = "Back", Action = () => GoTo(Page.Main, "Options") });
-                break;
-            case Page.HostSettings:
-                list.Add(new Entry
-                {
-                    Label = SettingLabels.OpenOnStart,
-                    Hint = SettingLabels.Help(SettingLabels.OpenOnStart),
-                    Value = () => SettingLabels.OnOff(Settings.OpenOnStart),
-                    Change = _ => Settings.OpenOnStart = !Settings.OpenOnStart,
-                });
-                list.Add(new Entry
-                {
-                    Label = SettingLabels.Rejoin,
-                    Hint = SettingLabels.Help(SettingLabels.Rejoin),
-                    Value = () => SettingLabels.RejoinValue(Settings.Rejoin),
-                    Change = dir => Settings.Rejoin = SettingLabels.NextRejoin(Settings.Rejoin, dir),
-                });
-                // Changes during co-op: every PC switches on one scheduled frame.
-                list.Add(new Entry
-                {
-                    Label = SettingLabels.TeamTiming,
-                    Hint = SettingLabels.Help(SettingLabels.TeamTiming),
-                    Value = () => SettingLabels.TeamTimingValue(Settings.TeamTiming),
-                    Change = dir => s.SetTeamTiming(SettingLabels.NextTeamTiming(Settings.TeamTiming, dir)),
-                });
-                list.Add(new Entry
-                {
-                    Label = SettingLabels.TeamBonus,
-                    Hint = SettingLabels.Help(SettingLabels.TeamBonus),
-                    Value = () => SettingLabels.OnOff(Settings.TeamBonus),
-                    Change = _ => s.SetTeamBonus(!Settings.TeamBonus),
-                });
-                list.Add(new Entry
-                {
-                    Label = SettingLabels.InputDelay,
-                    Hint = SettingLabels.Help(SettingLabels.InputDelay),
-                    Value = () => s.ConfiguredDelay == 0
-                        ? $"Auto ({(int)System.Math.Round(s.Engine.Delay * 1000 / 60.0)} ms)"
-                        : SettingLabels.DelayValue(s.ConfiguredDelay),
-                    Change = dir => s.SetInputDelay(SettingLabels.NextDelay(s.ConfiguredDelay, dir)),
-                });
-                // Fixed for the run: shown, not changeable (every PC would have to switch on the same frame).
-                list.Add(new Entry { Label = SettingLabels.BattleTurns, Hint = SettingLabels.Locked, Locked = true, Value = () => SettingLabels.BattleTurnsValue(BattleTurns.OwnTurns) });
-                list.Add(new Entry { Label = "Back", Action = () => GoTo(Page.Main, "Host Settings") });
-                break;
             default:
                 list.Add(new Entry { Label = "Resume", Action = () => Close("resume") });
                 AddLetIn(s, list);
                 // A friend joins at the next area entry; this lets them in now (the area starts over).
                 if (s.CanReturnToAreaStart)
                     list.Add(new Entry { Label = "Return to Area Start", Action = () => { _returnFrom = Page.Main; GoTo(Page.ConfirmReturn, "Back"); } });
-                list.Add(new Entry { Label = "Options", Action = () => GoTo(Page.Options) });
+                // The mod's Options (co-op, battles, this PC's preferences, volumes and display, help): the game's own
+                // Options is closed during co-op, as it would run on every PC.
+                list.Add(new Entry { Label = "Options", Action = OpenOptions });
                 // The game's own pause menu (Assign Players, the game's Options, return to title), shared as before:
                 // the next synced input carries a pause press that this screen lets through.
                 list.Add(new Entry { Label = "Pause for Everyone", Action = () => { Close("pause for everyone"); _forwardStart = true; } });
-                if (s.IsHost)
-                {
-                    if (s.Peers.Any()) list.Add(new Entry { Label = "Players", Action = () => { _playersFrom = Page.Main; GoTo(Page.Players); } });
-                    list.Add(new Entry { Label = "Host Settings", Action = () => GoTo(Page.HostSettings) });
-                }
-                else list.Add(new Entry { Label = "Send Logs to Host", Action = () => { s.SendLogsToHost(); Close("send logs"); } });
+                if (s.IsHost && s.Peers.Any())
+                    list.Add(new Entry { Label = "Players", Action = () => { _playersFrom = Page.Main; GoTo(Page.Players); } });
                 // Last: the one entry that ends something.
                 list.Add(new Entry { Label = LeaveLabel(s), Action = () => GoTo(Page.ConfirmLeave, "Back") });
                 break;
         }
         return list;
+    }
+
+    private static void OpenOptions()
+    {
+        Plugin.Log.LogInfo($"[localpause] f{Session.Instance.Engine.AppliedFrame} options");
+        ModOptionsScreen.Open(true, () => { _cursorLabel = "Options"; _shown = null; });
     }
 
     private static string LeaveLabel(Session s) => s.IsHost ? "End Co-op" : "Leave Co-op";
@@ -376,9 +315,11 @@ internal static class LocalPause
     /// <summary>The label the cursor is on: kept when entries come or go above it (a friend asking to join).</summary>
     private static string _cursorLabel;
 
+    /// <summary>Test harness: the open page and the entry under the cursor.</summary>
+    internal static string CursorForTest => IsOpen ? $"{_page}/{_cursorLabel}" : null;
+
     private static void GoTo(Page page, string label = null)
     {
-        if (_page == Page.Options) LocalOptions.SaveIfChanged();
         _page = page;
         var entries = Entries(page);
         _cursor = label == null ? 0 : System.Math.Max(0, entries.FindIndex(e => e.Label == label));
@@ -402,14 +343,21 @@ internal static class LocalPause
 
     private static void Navigate(InputSnapshot raw)
     {
+        _raw = raw;
+        if (ModOptionsScreen.IsOpen)
+        {
+            try { ModOptionsScreen.Handle(raw); }
+            finally { _raw = null; }
+            return;
+        }
         var entries = Entries();
         KeepCursor(entries);
-        _raw = raw;
         try
         {
             if (Down(raw, _start)) { Close("resume (pause)"); return; }
             if (Down(raw, _back))
             {
+                Sound(u => u.PlayCancelSFX());
                 if (_page == Page.Main || _page == Page.NoSave || _page == Page.Battle) Close("resume (back)");
                 else
                 {
@@ -420,8 +368,11 @@ internal static class LocalPause
                 }
                 return;
             }
+            // The game's menu sounds: the cursor, a choice, Back. Start opens and closes it silently, as the game's pause.
+            int was = _cursor;
             if (Down(raw, _vertical)) _cursor = (_cursor + entries.Count - 1) % entries.Count;
             if (NegDown(raw, _vertical)) _cursor = (_cursor + 1) % entries.Count;
+            if (_cursor != was) Sound(u => u.PlaySelectSFX());
             var e = entries[Mathf.Clamp(_cursor, 0, entries.Count - 1)];
             _cursorLabel = e.Label;
             if (e.Change != null)
@@ -434,10 +385,17 @@ internal static class LocalPause
             if (Down(raw, _confirm) && e.Action != null)
             {
                 Plugin.Log.LogInfo($"[localpause] f{Session.Instance.Engine.AppliedFrame} chose {e.Label}");
+                Sound(u => u.PlayConfirmSFX());
                 e.Action();
             }
         }
         finally { _raw = null; }
+    }
+
+    private static void Sound(System.Action<UIManager> play)
+    {
+        try { var ui = Manager<UIManager>.instance; if (ui != null) play(ui); }
+        catch (System.Exception e) { Plugin.Log.LogWarning($"[localpause] sound: {e.Message}"); }
     }
 
     /// <summary>A held direction repeats (Rewired's repeat state), so a slider can be swept by holding.</summary>
@@ -458,7 +416,7 @@ internal static class LocalPause
 
     public static void Update()
     {
-        bool show = IsOpen && GameUi.Ready;
+        bool show = IsOpen && GameUi.Ready && !ModOptionsScreen.IsOpen;
         if (show && _canvas == null) Build();
         if (_canvas != null && _canvas.gameObject.activeSelf != show) _canvas.gameObject.SetActive(show);
         if (!show) { _shown = null; return; }
@@ -496,8 +454,6 @@ internal static class LocalPause
 
     private static string Title(Session s) => _page switch
     {
-        Page.Options => "Options",
-        Page.HostSettings => "Host Settings",
         Page.ConfirmLeave => s.IsHost ? "End co-op for everyone?" : "Leave co-op?",
         Page.ConfirmReturn => "Return to the area start?",
         Page.Battle => "Battle",
@@ -508,14 +464,12 @@ internal static class LocalPause
 
     private static string Hint(Session s) => _page switch
     {
-        Page.Options => "These settings only change on this PC.",
         Page.ConfirmLeave => s.IsHost ? "Everyone may continue playing solo." : "The AI takes over your character.",
         Page.ConfirmReturn => "Progress since entering this area will be lost.",
         Page.NoSave => "Only you are paused. The game keeps running.",
         Page.Battle => BattleTurns.CurrentSlot >= 0 && BattleTurns.Choosing ? $"Waiting for P{GameBridge.PlayerNumber(BattleTurns.CurrentSlot)} to choose." : "The battle keeps going.",
         Page.Players => "Choose a player to remove them from co-op",
         Page.ConfirmRemove => "The AI plays their character. They play solo.",
-        Page.HostSettings => "Only you see these. Some are set when co-op starts.",
         _ => "Only you are paused. The game keeps running.",
     };
 

@@ -41,7 +41,11 @@ namespace SosOnline;
 ///   --sosonline-nolockfix         leave spell lock rolls to each PC (reproduces the Bosslug split of 2026-11-16)
 ///   --sosonline-nosummonfix       leave summon slot picks to each PC (reproduces the Acid Bugs' swapped slots)
 ///   --sosonline-pausestate=F[,F2]  log the game's pause state (paused, pause disablers) at those frames
-///   --sosonline-titleoptions      open the game's Options from the title screen and log for 10 s (crash check)
+///   --sosonline-titleoptions      open the game's Options from the title screen and log for 10 s (crash check);
+///                                 =tree logs its layout, =press presses through it (tabs, up, down, Back)
+///   --sosonline-soundprobe        log every Wwise event the game posts
+///   --sosonline-logcursor         log every cursor move: the game's selected widget, the pause screen, the Options screen
+///   --sosonline-keymap            log the keyboard keys of the UI actions
 ///   --sosonline-savescreen        title screen: Online > Host > Load Game (the game's save screen),
 ///                                 Back, Load Game, the first slot: co-op starts from it (screenshots ui-saves-*);
 ///                                 =game: the title's own Load Game and its load, to compare with
@@ -60,6 +64,11 @@ namespace SosOnline;
 ///   --sosonline-teamtimingat=F:MODE  the host changes Team Timing to MODE on frame F, as from its pause screen
 ///   --sosonline-joinmode=M        the host's Join Mode: ask, auto or catchup (test runs default to catchup)
 ///   --sosonline-pauseopen=F,...   open this PC's own pause screen on frame F and log its entries
+///   --sosonline-totitle=F         the game's open pause menu chooses Return to title on frame F (every instance)
+///   --sosonline-startagain        host: once co-op ended on the title screen with guests still in, start it again
+///   --sosonline-optionschange=F:Label:DIR,…  left (-1), right (1) or Confirm (0) on that row of the Options screen ("_" for a space)
+///   --sosonline-optionsnav=F      a script of held keys for the Options screen from frame F (repeat, wrapping, tab switch)
+///   --sosonline-optionsshots=F    with the Options screen open, each tab from frame F (20 frames apart): rows logged, ui-options-<tab> shot, then Back
 ///   --sosonline-titlebarshot      title screen: the Online page; once another player is in the session, the player
 ///                                 bar's state in the log and screenshots (ui-titlebar, then Load Game: ui-titlebar-saves
 ///                                 on the host), then leave and quit. Never opens a save.
@@ -85,6 +94,7 @@ namespace SosOnline;
 ///   --sosonline-netdrop=F:S       this PC sends and receives nothing for S seconds from frame F, once (UDP; a lost connection)
 ///   --sosonline-door=F,…          every PC: load the current area again on frame F (a synced door, for drop-ins)
 ///   --sosonline-loadatjoin        every PC in the session: start a level load the frame before the first join frame
+///   --sosonline-catchupfps=N      joiner: the catch-up replay runs at most N frames per second (default uncapped)
 ///   --sosonline-nocatchup         host: joiners always drop in by a reload in place (Stage 2), never by catching up
 ///   --sosonline-tracecalls=C[.M],...  log calls to those game classes (or methods) with the lockstep frame
 ///   --sosonline-fixedlog=F1,F2    log the physics steps run in each lockstep frame from F1 to F2
@@ -232,10 +242,131 @@ internal static class TestHarness
         var title = GameBridge.FindTitleScreen();
         if (_toStep == 1) { ShowTitleChoices(title); Plugin.Log.LogInfo("[test] title choices shown"); _toAt = now + 2; }
         else if (_toStep == 2) { Plugin.Log.LogInfo("[test] opening Options"); title?.OnOptions(); Plugin.Log.LogInfo("[test] OnOptions returned"); _toAt = now + 1; }
-        else if (_toStep < 13) { Plugin.Log.LogInfo($"[test] options open, {_toStep - 2} s"); if (_toStep == 5) Shot("ui-options"); _toAt = now + 1; }
+        else if (_toStep < 13)
+        {
+            Plugin.Log.LogInfo($"[test] options open, {_toStep - 2} s");
+            var opts = Manager<UIManager>.instance?.GetView(Il2CppInterop.Runtime.Il2CppType.Of<OptionsScreen>())?.TryCast<OptionsScreen>();
+            if (_toStep == 5) Shot("ui-options");
+            // The screen's layout (--sosonline-titleoptions=tree): every node with its components, then each tab.
+            if (Args.TryGetValue("titleoptions", out var mode) && mode == "tree" && opts != null)
+            {
+                if (_toStep == 6)
+                {
+                    DumpTree(opts.transform, 0);
+                    try
+                    {
+                        var tc = opts.tabController;
+                        Plugin.Log.LogInfo($"[tree] tab colors on={UITabController.ON_COLOR} off={UITabController.OFF_COLOR}");
+                        var b = opts.crashReportsBtn;
+                        Plugin.Log.LogInfo($"[tree] row colors sel={UIOptionButtonBase.enabledSelectedColor} desel={UIOptionButtonBase.enabledDeselectedColor} dissel={UIOptionButtonBase.disabledSelectedColor} disdesel={UIOptionButtonBase.disabledDeselectedColor}");
+                        var m = opts.masterVolumeBtn;
+                        Plugin.Log.LogInfo($"[tree] pins on={UIIntSlider.PIN_ON_COLOR} off={UIIntSlider.PIN_OFF_COLOR} level={m.level} count={m.levelPins.Count}");
+                        var ui = Manager<UIManager>.instance;
+                        Plugin.Log.LogInfo($"[tree] greyed={ui.greyedOptionColor} back loc={ui.coachmarkBack?.ToString()}");
+                        var im = Manager<global::InputManager>.instance;
+                        Plugin.Log.LogInfo($"[tree] prompt tags: prev={im.GetTextButtonImageTag(null, "UI_PrevPage", im.FirstPlayer)} next={im.GetTextButtonImageTag(null, "UI_NextPage", im.FirstPlayer)} back={im.GetTextButtonImageTag(null, "UI_Back", im.FirstPlayer)}");
+                        Plugin.Log.LogInfo($"[tree] tabs wrap={tc.wrapAround}");
+                        void Toggle(string n, UIMultiValueToggle t)
+                        {
+                            try
+                            {
+                                var labels = new List<string>(); if (t.labels != null) foreach (var s in t.labels) labels.Add(s);
+                                var ids = new List<string>(); if (t.labelsLocIds != null) foreach (var s in t.labelsLocIds) ids.Add(s?.ToString());
+                                Plugin.Log.LogInfo($"[tree] toggle {n}: idx={t.selectedIdx} mode={t.mode} labels=[{string.Join("|", labels)}] ids=[{string.Join("|", ids)}] enabled={t.IsEnabled}");
+                            }
+                            catch (Exception e) { Plugin.Log.LogWarning($"[tree] toggle {n}: {e.Message}"); }
+                        }
+                        Toggle("display", opts.displayModeBtn);
+                        Toggle("windowed", opts.windowedResolutionBtn);
+                        Toggle("fullscreen", opts.fullscreenResolutionBtn);
+                        Toggle("exclusive", opts.exclusiveResolutionBtn);
+                        Toggle("pixel", opts.pixelPerfectBtn);
+                        Toggle("pixelforced", opts.pixelPerfectForcedBtn);
+                        Toggle("vsync", opts.vsyncBtn);
+                        var srm = Manager<ScreenResolutionManager>.instance;
+                        var vs = opts.tempVideoSettings;
+                        Plugin.Log.LogInfo($"[tree] temp video: mode={vs.displayMode} w={vs.windowedIdx} f={vs.fullscreenIdx} e={vs.exclusiveIdx} pp={vs.pixelPerfect} vsync={vs.vsync} manager={srm?.videoSettings.ToString()} exclusive={srm?.ExclusiveFullscreenIsAvailable} forced={srm?.IsPixelPerfectForced(ref vs)} apply={opts.applyChangesBtn?.IsEnabled} applyActive={opts.applyChangesBtn?.gameObject.activeSelf}");
+                    }
+                    catch (Exception e) { Plugin.Log.LogWarning($"[tree] colors: {e}"); }
+                }
+                if (_toStep >= 7 && _toStep <= 10) { try { opts.tabController.ShowTab(_toStep - 6, true); } catch (Exception e) { Plugin.Log.LogWarning($"[test] tab: {e.Message}"); } }
+                if (_toStep >= 8 && _toStep <= 11) Shot($"ui-options-tab{_toStep - 7}");
+            }
+            // The game's own answers to presses (--sosonline-titleoptions=press, with --sosonline-soundprobe): tab
+            // switches, Up from the first row, Back. Each press goes through the input override, as a pad's would.
+            if (TryArg("titleoptions", out var pressMode) && pressMode == "press" && opts != null)
+            {
+                string Sel() { try { return UnityEngine.EventSystems.EventSystem.current?.currentSelectedGameObject?.name ?? "-"; } catch { return "?"; } }
+                Plugin.Log.LogInfo($"[test] f{Time.frameCount} game options: tab={opts.tabController.GetShownTab()} selected={Sel()}");
+                switch (_toStep)
+                {
+                    case 4: TestPress("UI_NextPage", false); break;
+                    case 5: TestPress("UI_NextPage", false); break;
+                    case 6: TestPress("UI_PrevPage", false); break;
+                    case 7: TestPress("UI_PrevPage", false); break;
+                    case 8: TestPress("UIMoveVertical", false); break;
+                    case 9: TestPress("UIMoveVertical", true); break;
+                    case 10: TestPress("UIMoveVertical", true); break;
+                    case 11: TestPress("UI_Back", false); break;
+                }
+                Plugin.Log.LogInfo($"[test] f{Time.frameCount} pressing at step {_toStep}");
+            }
+            _toAt = now + 1;
+        }
         else { Plugin.Log.LogInfo("[test] options test done"); Application.Quit(); }
         _toStep++;
     }
+    private static string _pressAction;
+    private static bool _pressNeg;
+    private static int _pressFrame;
+
+    /// <summary>Test harness: presses a UI action for a few frames through the input override (outside co-op).</summary>
+    private static void TestPress(string action, bool negative) { _pressAction = action; _pressNeg = negative; _pressFrame = 0; }
+
+    private static void TickTestPress()
+    {
+        if (_pressAction == null || !ActionTable.TryBuild()) return;
+        int a = ActionTable.IndexOf(_pressAction);
+        if (a < 0 || _pressFrame > 4) { InputOverride.Active = false; _pressAction = null; return; }
+        var s = new InputSnapshot();
+        if (_pressFrame < 4)
+        {
+            var bits = _pressNeg ? ActionBits.NegButton : ActionBits.Button;
+            if (_pressFrame == 0) bits |= _pressNeg ? ActionBits.NegButtonDown | ActionBits.NegRepeating : ActionBits.ButtonDown | ActionBits.Repeating;
+            s.Bits[a] = bits;
+            s.Axis[a] = s.AxisRaw[a] = InputSnapshot.Quantize(_pressNeg ? -1 : 1);
+        }
+        else if (!_pressNeg) s.Bits[a] = ActionBits.ButtonUp;
+        foreach (var p in Rewired.ReInput.players.AllPlayers.ToList()) InputOverride.MapPlayer(p.id, 0);
+        var ch = new InputSnapshot[InputOverride.ChannelCount];
+        ch[0] = s;
+        InputOverride.SetFrame(ch, true);
+        InputOverride.Active = true;
+        Plugin.Log.LogInfo($"[test] f{Time.frameCount} press {_pressAction}{(_pressNeg ? "-" : "+")} frame {_pressFrame}");
+        _pressFrame++;
+    }
+
+    /// <summary>Logs a UI subtree: name, active, rect, components, text.</summary>
+    private static void DumpTree(Transform t, int depth)
+    {
+        if (depth > 14) return;
+        try
+        {
+            var rt = t.TryCast<RectTransform>();
+            var comps = t.GetComponents<Component>();
+            var names = new List<string>();
+            foreach (var c in comps) { var n = c.GetIl2CppType().Name; if (n != "RectTransform" && n != "Transform") names.Add(n); }
+            var txt = t.GetComponent<TMPro.TextMeshProUGUI>();
+            var img = t.GetComponent<UnityEngine.UI.Image>();
+            string look = img == null ? "" : $" img={img.sprite?.name} {img.type} {img.color} ppum={img.pixelsPerUnitMultiplier}";
+            if (txt != null) look += $" font={txt.font?.name} mat={txt.fontSharedMaterial?.name} color={txt.color} align={txt.alignment} style={txt.fontStyle} spacing={txt.characterSpacing}";
+            string anchors = rt == null ? "" : $" anch={rt.anchorMin}-{rt.anchorMax} pivot={rt.pivot} offs={rt.offsetMin}/{rt.offsetMax}";
+            Plugin.Log.LogInfo($"[tree] {new string(' ', depth * 2)}{t.name}{(t.gameObject.activeSelf ? "" : " (off)")} {(rt == null ? "" : $"pos={rt.anchoredPosition} size={rt.rect.width:F0}x{rt.rect.height:F0}")}{anchors} [{string.Join(",", names)}]{(txt == null ? "" : $" '{Snip(txt.text)}' size={txt.fontSize}")}{look}");
+        }
+        catch (Exception e) { Plugin.Log.LogInfo($"[tree] {new string(' ', depth * 2)}? {e.Message}"); }
+        for (int i = 0; i < t.childCount; i++) DumpTree(t.GetChild(i), depth + 1);
+    }
+
     /// <summary>--sosonline-updatecheck: Online page → Check for updates (answers via --sosonline-popupanswer), quit after 90 s.</summary>
     private static void UpdateCheckTest()
     {
@@ -244,8 +375,14 @@ internal static class TestHarness
         if (now < _ucAt) return;
         if (_ucStep == 1) { ShowTitleChoices(GameBridge.FindTitleScreen()); _ucAt = now + 2; }
         else if (_ucStep == 2) { UI.NativeMenus.OpenTitleMenu(); _ucAt = now + 2; }
-        else if (_ucStep == 3) { UI.NativeMenus.ClickEntry("Mod Settings"); _ucAt = now + 1; _ucStep = 30; return; }
-        else if (_ucStep == 30) { Plugin.Log.LogInfo("[test] choosing Check for Updates"); UI.NativeMenus.ClickEntry("Check for Updates"); _ucAt = now + 15; _ucStep = 4; return; }
+        else if (_ucStep == 3) { UI.NativeMenus.OpenOptionsForTest(); _ucAt = now + 1; _ucStep = 30; return; }
+        else if (_ucStep == 30)
+        {
+            UI.ModOptionsScreen.ShowTabForTest("Help");
+            Plugin.Log.LogInfo($"[test] choosing Check for Updates: {UI.ModOptionsScreen.DescribeForTest()}");
+            UI.ModOptionsScreen.PressForTest(UI.SettingLabels.CheckForUpdates);
+            _ucAt = now + 15; _ucStep = 4; return;
+        }
         // With --sosonline-popupanswer the popup is answered by now: the Online page must have its cursor back.
         else if (_ucStep == 4) { Plugin.Log.LogInfo($"[test] after the update popup: {UI.NativeMenus.TitleMenuState()}"); Shot("ui-after-update-popup"); UI.NativeMenus.TestPressBack(); _ucAt = now + 1; }
         // B on the page (no popup): the cursor goes to Back, the page stays open.
@@ -459,17 +596,18 @@ internal static class TestHarness
             case 3: Shot("ui-online-page"); _vsAt = now + 1; break;
             case 4: UI.NativeMenus.ClickEntry("Host"); _vsAt = now + 4; break;
             case 5: Plugin.Log.LogInfo($"[test] hosting: {State()}"); Shot("ui-online-hosting"); _vsAt = now + 1; break;
-            case 6: UI.NativeMenus.ClickEntry("Host Settings"); _vsAt = now + 2; break;
-            case 7: Plugin.Log.LogInfo($"[test] options: {State()}"); Shot("ui-online-options"); _vsAt = now + 1; break;
-            case 8: UI.NativeMenus.SelectEntryForTest("Rejoin"); _vsAt = now + 1; break;
-            case 9: Plugin.Log.LogInfo($"[test] options, Rejoin: {State()}"); Shot("ui-online-options-help"); _vsAt = now + 1; break;
-            case 10: UI.NativeMenus.SelectEntryForTest("Battle Turns"); _vsAt = now + 1; break;
-            case 11: Plugin.Log.LogInfo($"[test] options, Battle Turns: {State()}"); Shot("ui-online-options-turns"); _vsAt = now + 1; break;
-            case 12: UI.NativeMenus.ClickEntry("Back"); _vsAt = now + 1; break;
-            case 13: UI.NativeMenus.ClickEntry("Mod Settings"); _vsAt = now + 2; break;
-            case 14: UI.NativeMenus.SelectEntryForTest("Status Bar"); _vsAt = now + 1; break;
-            case 15: Plugin.Log.LogInfo($"[test] mod options: {State()}"); Shot("ui-online-modoptions"); _vsAt = now + 1; break;
-            case 16: UI.NativeMenus.ClickEntry("Back"); _vsAt = now + 1; break;
+            // Options: every tab the title screen has, and the help for Rejoin.
+            case 6: UI.NativeMenus.ClickEntry("Options"); _vsAt = now + 2; break;
+            case 7: Plugin.Log.LogInfo($"[test] options: {UI.ModOptionsScreen.DescribeForTest()}"); Shot("ui-online-options"); _vsAt = now + 1; break;
+            case 8: UI.ModOptionsScreen.SelectForTest(UI.SettingLabels.Rejoin); _vsAt = now + 1; break;
+            case 9: Shot("ui-online-options-help"); UI.ModOptionsScreen.ShowTabForTest("Battles"); _vsAt = now + 1; break;
+            case 10: Plugin.Log.LogInfo($"[test] options: {UI.ModOptionsScreen.DescribeForTest()}"); Shot("ui-online-options-battles"); _vsAt = now + 1; break;
+            case 11: UI.ModOptionsScreen.ShowTabForTest("Preferences"); _vsAt = now + 1; break;
+            case 12: Plugin.Log.LogInfo($"[test] options: {UI.ModOptionsScreen.DescribeForTest()}"); Shot("ui-online-options-preferences"); _vsAt = now + 1; break;
+            case 13: UI.ModOptionsScreen.ShowTabForTest("Help"); _vsAt = now + 1; break;
+            case 14: Plugin.Log.LogInfo($"[test] options: {UI.ModOptionsScreen.DescribeForTest()}"); Shot("ui-online-options-helptab"); _vsAt = now + 1; break;
+            case 15: UI.ModOptionsScreen.BackForTest(); _vsAt = now + 2; break;
+            case 16: Plugin.Log.LogInfo($"[test] options closed: {State()}"); _vsAt = now + 1; break;
             case 17: Plugin.Log.LogInfo($"[test] back: {State()}"); UI.NativeMenus.ClickEntry("Load Game"); _vsAt = now + 2; break;
             case 18: Plugin.Log.LogInfo($"[test] saves: {State()}"); Shot("ui-online-saves"); _vsAt = now + 1; break;
             case 19: UI.OnlineSaveScreen.Close(); _vsAt = now + 2; break;
@@ -481,10 +619,25 @@ internal static class TestHarness
         }
         _vsStep++;
     }
+    private static void OptionsShot(int frame, int step)
+    {
+        if (!UI.ModOptionsScreen.IsOpen) return;
+        var tabs = UI.ModOptionsScreen.TabNamesForTest();
+        if (step >= tabs.Count) { Plugin.Log.LogInfo($"[test] f{frame} options: back"); UI.ModOptionsScreen.BackForTest(); return; }
+        UI.ModOptionsScreen.ShowTabForTest(tabs[step]);
+        Plugin.Log.LogInfo($"[test] f{frame} options: {UI.ModOptionsScreen.DescribeForTest()}");
+        _optionsShot = $"ui-options-{tabs[step].ToLowerInvariant().Replace(' ', '-')}";
+    }
+
+    /// <summary>The Options shot to take on the next frame (the tab is drawn in its own frame first).</summary>
+    internal static string _optionsShot;
+
     private static bool _logsSent;
     private static double _ucAt;
     private static int _toStep;
     private static double _toAt;
+
+    internal static void ShotForTest(string name) => Shot(name);
 
     private static void Shot(string name) => ScreenCapture.CaptureScreenshot(Path.Combine(OutDir, $"{name}-{InstanceId}.png"));
 
@@ -540,13 +693,65 @@ internal static class TestHarness
         _quitFrame = -1;
     }
 
+    private static string _cursorSeen;
+    private static bool _keymapDone;
+
+    /// <summary>
+    /// --sosonline-logcursor: every cursor move of the menus, for tests driven by real key presses: the game's selected
+    /// widget (title screen and its menus), the pause screen's entry and the Options screen's tab and row (with value).
+    /// </summary>
+    private static void LogCursor()
+    {
+        string sel = "-";
+        try
+        {
+            var go = UnityEngine.EventSystems.EventSystem.current?.currentSelectedGameObject;
+            if (go != null)
+            {
+                var label = go.GetComponentInChildren<TMPro.TextMeshProUGUI>();
+                sel = go.name + (label != null && !string.IsNullOrEmpty(label.text) ? $" '{Snip(label.text)}'" : "");
+            }
+        }
+        catch { sel = "?"; }
+        string now = $"ui={sel} pause={UI.LocalPause.CursorForTest ?? "-"} options={UI.ModOptionsScreen.CursorForTest ?? "-"}";
+        if (now == _cursorSeen) return;
+        _cursorSeen = now;
+        Plugin.Log.LogInfo($"[cursor] u{Time.frameCount} t{Time.realtimeSinceStartupAsDouble:F2} {now}");
+    }
+
+    /// <summary>--sosonline-keymap: the keyboard keys of the UI actions (first player), once Rewired is ready.</summary>
+    private static void LogKeymap()
+    {
+        if (_keymapDone || !Rewired.ReInput.isReady || Time.frameCount < 300) return;
+        _keymapDone = true;
+        try
+        {
+            foreach (var p in Rewired.ReInput.players.Players.ToList())
+            {
+                var maps = new Il2CppSystem.Collections.Generic.List<Rewired.ControllerMap>();
+                p.controllers.maps.GetAllMaps(Rewired.ControllerType.Keyboard, maps);
+                foreach (var map in maps)
+                    foreach (var e in map.AllMaps.ToList())
+                    {
+                        var action = Rewired.ReInput.mapping.GetAction(e.actionId)?.name ?? e.actionId.ToString();
+                        if (!action.StartsWith("UI")) continue;
+                        Plugin.Log.LogInfo($"[keymap] player {p.id} map {map.categoryId}/{map.layoutId} {action} {e.axisContribution} = {e.keyCode} ({e.elementIdentifierName})");
+                    }
+                break;
+            }
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[keymap] {e.Message}"); }
+    }
+
     public static void Update()
     {
         BackgroundRun.Update();
+        if (Args.ContainsKey("logcursor")) LogCursor();
+        if (Args.ContainsKey("keymap")) LogKeymap();
         QuitAfterLockstep();
         if (!_xrefDone && Args.ContainsKey("xref") && Time.frameCount > 60) { _xrefDone = true; XrefProbe.Run(); Application.Quit(); }
         if (Args.ContainsKey("uitest")) UiTest();
-        if (Args.ContainsKey("titleoptions")) TitleOptionsTest();
+        if (Args.ContainsKey("titleoptions")) { TickTestPress(); TitleOptionsTest(); }
         UI.NativeMenus.TestAnswerTick();
         if (Args.ContainsKey("updatecheck")) UpdateCheckTest();
         if (Args.ContainsKey("popupnav")) PopupNavTest();
@@ -562,6 +767,7 @@ internal static class TestHarness
         }
         if (Args.ContainsKey("titleflow")) TitleFlowTest();
         if (Args.ContainsKey("savescreen")) SaveScreenTest();
+        StartAgain();
         if (Args.Count == 0 || _autoDone) return;
         var session = Session.Instance;
 
@@ -958,6 +1164,45 @@ internal static class TestHarness
 
     private static bool At(string flag, int frame) => Args.TryGetValue(flag, out var v) && int.TryParse(v, out int f) && f == frame;
 
+    private static double _againSince = -1;
+    private static bool _startedAgain;
+
+    /// <summary>
+    /// --sosonline-startagain (host, with --sosonline-start): once co-op has ended and the host is back on the title
+    /// screen with its guests still connected, it starts co-op again from the same save after 5 s.
+    /// </summary>
+    private static void StartAgain()
+    {
+        var session = Session.Instance;
+        if (_startedAgain || !_autoDone || _startSlot == null || !Args.ContainsKey("startagain")) return;
+        if (!session.IsHost || session.Phase != Phase.Lobby || !GameBridge.AtTitleScreen || session.Peers.Count() < _guests) { _againSince = -1; return; }
+        if (_againSince < 0) { _againSince = Time.realtimeSinceStartupAsDouble; return; }
+        if (Time.realtimeSinceStartupAsDouble - _againSince < 5) return;
+        _startedAgain = true;
+        bool auto = _startSlot.EndsWith("a");
+        int slot = int.Parse(_startSlot.TrimEnd('a'));
+        Plugin.Log.LogInfo($"[test] starting co-op again from slot {slot} auto={auto}, {session.Peers.Count()} guest(s) connected");
+        session.StartFromSave(slot, auto);
+    }
+
+    /// <summary>
+    /// --sosonline-totitle=F: on frame F (pass it to every instance) the game's pause menu, open on every PC (the host's
+    /// Pause for Everyone, e.g. --sosonline-pauseopen and --sosonline-pausechoose=…:Pause_for_Everyone), chooses
+    /// Return to title, as its own entry does on every PC at once. Its question is answered by input (a script's
+    /// UI_Confirm a few frames later on the host: Yes is selected).
+    /// </summary>
+    private static void ToTitle(int frame)
+    {
+        try
+        {
+            var menu = UnityEngine.Object.FindObjectOfType<PauseMenu>();
+            if (menu == null) { Plugin.Log.LogWarning($"[test] f{frame} totitle: the game's pause menu isn't open"); return; }
+            Plugin.Log.LogInfo($"[test] f{frame} pause menu: Return to title");
+            menu.ReturnToTitle();
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[test] totitle: {e.Message}"); }
+    }
+
     /// <summary>
     /// --sosonline-campat=F: on frame F (pass it to every instance) the nearest campfire is used as if P1 pressed
     /// Interact at it, which opens the game's Camp / Cook / Rest choice. Scripted input picks from there.
@@ -1193,6 +1438,7 @@ internal static class TestHarness
             catch (Exception e) { Plugin.Log.LogWarning($"[test] pause state: {e.Message}"); }
         if (Args.ContainsKey("npcprobe")) NpcProbe(frame);
         if (At("campat", frame)) Camp(frame);
+        if (At("totitle", frame)) ToTitle(frame);
         if (At("yeet", frame)) Yeet(frame);
         // Camping itself, past the story unlock the campfire checks (an early save only gets "The campfire feels cozy").
         if (At("campstart", frame)) CampForce(frame, true);
@@ -1200,6 +1446,30 @@ internal static class TestHarness
         if ((Args.ContainsKey("campstart") || Args.ContainsKey("campat")) && frame % 30 == 0) CampState(frame);
         // --sosonline-pauseopen=F: the host's or guest's own pause screen opens on frame F, as if Start was pressed.
         if (AtList("pauseopen", frame)) Plugin.Log.LogInfo($"[test] f{frame} pause screen: {UI.LocalPause.OpenForTest()}");
+        // --sosonline-optionsshots=F: with the Options screen open (pause screen → Options), each tab in turn from
+        // frame F, 20 frames apart: its rows logged, then a screenshot (ui-options-<tab>), then Back.
+        if (Args.TryGetValue("optionsshots", out var os) && int.TryParse(os, out int of) && frame >= of && (frame - of) % 20 == 0)
+            OptionsShot(frame, (frame - of) / 20);
+        // --sosonline-optionsnav=F: from frame F the Options screen gets a script of held keys instead of this PC's
+        // controllers: Down held 45 frames (a press, then the game's repeat, wrapping past the last row), Up twice
+        // (wrapping before the first), Next tab, then the controllers again.
+        if (Args.TryGetValue("optionsnav", out var navAt) && int.TryParse(navAt, out int nf) && frame >= nf && frame <= nf + 100)
+        {
+            int k = frame - nf;
+            UI.ModOptionsScreen._testKeys = k == 100 ? null : k < 45 ? "D" : k is >= 60 and < 62 or >= 70 and < 72 ? "U" : k is >= 80 and < 82 ? "N" : "";
+            if (k == 0) Plugin.Log.LogInfo($"[test] f{frame} options nav starts: {UI.ModOptionsScreen.DescribeForTest()}");
+        }
+        // --sosonline-optionschange=F:Label:DIR,…: left (-1) or right (1) on that row of the open Options tab (or the
+        // first tab that has it); DIR 0 is Confirm (a button).
+        if (Args.TryGetValue("optionschange", out var oc))
+            foreach (var item in oc.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var parts = item.Split(':');
+                if (parts.Length != 3 || !int.TryParse(parts[0], out int cf) || cf != frame || !int.TryParse(parts[2], out int dir)) continue;
+                string label = parts[1].Replace('_', ' ');
+                bool done = dir == 0 ? UI.ModOptionsScreen.PressForTest(label) : UI.ModOptionsScreen.ChangeForTest(label, dir);
+                Plugin.Log.LogInfo($"[test] f{frame} options: {label} {(dir == 0 ? "confirm" : dir.ToString("+0;-0"))} -> {(done ? UI.ModOptionsScreen.DescribeForTest() : "not on any tab")} | {UI.LocalOptions.DescribeDisplay()}");
+            }
         if (Args.TryGetValue("pausechoose", out var pc))
             foreach (var item in pc.Split(',', StringSplitOptions.RemoveEmptyEntries))
             {

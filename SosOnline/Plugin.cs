@@ -42,6 +42,7 @@ public sealed class Plugin : BasePlugin
             if (TestHarness.TraceEnabled) Diagnostics.InstallTrace(harmony);
             if (TestHarness.TryArg("tracecalls", out var traceClasses)) Diagnostics.InstallCallTrace(harmony, traceClasses);
             if (TestHarness.TryArg("dashprobe", out _)) Diagnostics.InstallDashProbe(harmony);
+            if (TestHarness.TryArg("soundprobe", out _)) Diagnostics.InstallSoundProbe(harmony);
             TimingCompensation.Install(harmony);
             SosOnline.UI.TimingMeterMoves.Install(harmony);
             DeterministicRandom.Install(harmony);

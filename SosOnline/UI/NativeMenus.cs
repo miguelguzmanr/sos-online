@@ -218,6 +218,9 @@ internal static class NativeMenus
     /// Whether the popup the last successful <see cref="Popup"/> opened (identified by <paramref name="token"/>, from
     /// <see cref="PopupToken"/> right after it) is still waiting for an answer.
     /// </summary>
+    /// <summary>One of our popups is open, or closed in the last few frames (its Back may still read as pressed).</summary>
+    public static bool PopupBusy => _popupOpen || Time.frameCount - _popupClosedFrame <= 3;
+
     public static bool PopupWaiting(int token) => _popupOpen && _popupToken == token;
 
     /// <summary>Identifies the popup the last <see cref="Popup"/> call opened.</summary>
@@ -793,6 +796,25 @@ internal static class NativeMenus
             }
             _inSaveScreen = false;
         }
+        if (_inOptions)
+        {
+            if (ModOptionsScreen.IsOpen)
+            {
+                if (!GameBridge.AtTitleScreen) { ModOptionsScreen.Close("left the title screen"); return; }
+                if (Time.frameCount == _fakeBackFrame && !PopupBusy) ModOptionsScreen.BackForTest();
+                else ModOptionsScreen.PollLocal();
+                return;
+            }
+            if (_reopenAfterOptions && GameBridge.AtTitleScreen && _title != null)
+            {
+                if (++_reopenWait < 3) return;
+                _reopenWait = 0;
+                _inOptions = _reopenAfterOptions = false;
+                ShowPage(MainPage, "Options");
+                return;
+            }
+            _inOptions = _reopenAfterOptions = false;
+        }
         if (!SubmenuOpen || _title == null) return;
         if (!GameBridge.AtTitleScreen) { _starting = false; CloseSubmenu(false); return; }
         if (_starting)
@@ -831,19 +853,16 @@ internal static class NativeMenus
             ShowPage(MainPage);
             return;
         }
-        if ((_currentPage == MainPage || _currentPage == OptionsPage) && !_popupOpen && !_restorePending && UpdateState() != _pageUpdateState)
+        if (_currentPage == MainPage && !_popupOpen && !_restorePending && UpdateState() != _pageUpdateState)
         {
             // The update entries changed (a check finished, a download is ready): "Checking for updates…" stayed on
             // the page after its answer was shown (2026-11-18).
             ShowPage(_currentPage);
             return;
         }
-        // The Options pages describe the highlighted entry: refresh as soon as the cursor moves.
-        string selectedKey = (_currentPage == OptionsPage || _currentPage == HostOptionsPage) ? SelectedEntryKey() : null;
-        if (Time.unscaledTime >= _nextStatusRefresh || selectedKey != _statusKey)
+        if (Time.unscaledTime >= _nextStatusRefresh)
         {
             _nextStatusRefresh = Time.unscaledTime + 0.5f;
-            _statusKey = selectedKey;
             if (_status != null) { _status.text = PageStatus(s); PlaceStatus(); }
         }
     }
@@ -865,13 +884,12 @@ internal static class NativeMenus
             case Phase.Idle:
                 yield return ("Host", () => s.Host());
                 yield return ("Join", () => ShowPage(FriendsPage));
-                yield return ("Host Settings", () => ShowPage(HostOptionsPage));
-                yield return ("Mod Settings", () => ShowPage(OptionsPage));
+                yield return ("Options", OpenOptions);
                 break;
             case Phase.CreatingLobby:
             case Phase.JoiningLobby:
             case Phase.Connecting:
-                yield return ("Mod Settings", () => ShowPage(OptionsPage));
+                yield return ("Options", OpenOptions);
                 yield return ("Cancel", () => s.Leave());
                 break;
             case Phase.Lobby:
@@ -880,57 +898,21 @@ internal static class NativeMenus
                 {
                     if (s.Phase == Phase.Lobby) yield return ("Load Game", OpenSaveScreen);
                     if (!s.UsingUdp) yield return ("Invite Friends", () => s.InviteFriends());
-                    yield return ("Host Settings", () => ShowPage(HostOptionsPage));
+                    yield return ("Options", OpenOptions);
                     if (s.Peers.Any()) yield return ("Ask for Logs", () => s.AskForLogs());
-                    yield return ("Mod Settings", () => ShowPage(OptionsPage));
                     yield return ("Stop Hosting", () => s.Leave());
                 }
                 else
                 {
-                    yield return ("Mod Settings", () => ShowPage(OptionsPage));
+                    yield return ("Options", OpenOptions);
                     yield return ("Leave Co-op", () => s.Leave());
                 }
                 break;
             default:
-                yield return ("Mod Settings", () => ShowPage(OptionsPage));
+                yield return ("Options", OpenOptions);
                 break;
         }
         yield return ("Back", () => CloseSubmenu(true));
-    }
-
-    /// <summary>Mod Settings: this PC's settings and tools, off the main page so the list stays clear of the copyright.</summary>
-    private static IEnumerable<(string, Action)> OptionsPage()
-    {
-        var s = Session.Instance;
-        // Per PC: only outside a run (the in-session pause popup runs on every PC and may only offer the same choices).
-        if (s.Phase != Phase.Running && SosOnline.Update.AutoUpdate.Downloaded == null)
-            yield return (SosOnline.Update.AutoUpdate.CheckLabel, () => { SosOnline.Update.AutoUpdate.CheckNow(); ShowPage(OptionsPage); });
-        // Here rather than on the main page, which then never reaches the copyright (the pause screen has them too).
-        if (s.InSession && !s.IsHost) yield return ("Send Logs to Host", () => s.SendLogsToHost());
-        yield return ($"{SettingLabels.StatusBar}: {Settings.StatusBar}", () => { Settings.StatusBar = SettingLabels.NextStatusBar(Settings.StatusBar); ShowPage(OptionsPage, SettingLabels.StatusBar); });
-        yield return ($"{SettingLabels.TimingMeter}: {SettingLabels.OnOff(Settings.TimingMeter)}", () => { Settings.TimingMeter = !Settings.TimingMeter; ShowPage(OptionsPage, SettingLabels.TimingMeter); });
-        yield return ("Open Logs Folder", SessionLogs.OpenFolder);
-        yield return ("Back", () => ShowPage(MainPage, "Mod Settings"));
-    }
-
-    /// <summary>Host Settings. The title screen runs no co-op, so every setting can change here.</summary>
-    private static IEnumerable<(string, Action)> HostOptionsPage()
-    {
-        var s = Session.Instance;
-        yield return ($"{SettingLabels.OpenOnStart}: {SettingLabels.OnOff(Settings.OpenOnStart)}",
-            () => { Settings.OpenOnStart = !Settings.OpenOnStart; ShowPage(HostOptionsPage, SettingLabels.OpenOnStart); });
-        yield return ($"{SettingLabels.Rejoin}: {SettingLabels.RejoinValue(Settings.Rejoin)}",
-            () => { Settings.Rejoin = SettingLabels.NextRejoin(Settings.Rejoin); ShowPage(HostOptionsPage, SettingLabels.Rejoin); });
-        // Fixed for a session when it starts: here no lockstep runs, so they change freely.
-        yield return ($"{SettingLabels.BattleTurns}: {SettingLabels.BattleTurnsValue(Settings.OwnTurns)}",
-            () => { Settings.OwnTurns = !Settings.OwnTurns; ShowPage(HostOptionsPage, SettingLabels.BattleTurns); });
-        yield return ($"{SettingLabels.TeamTiming}: {SettingLabels.TeamTimingValue(Settings.TeamTiming)}",
-            () => { s.SetTeamTiming(SettingLabels.NextTeamTiming(Settings.TeamTiming)); ShowPage(HostOptionsPage, SettingLabels.TeamTiming); });
-        yield return ($"{SettingLabels.TeamBonus}: {SettingLabels.OnOff(Settings.TeamBonus)}",
-            () => { s.SetTeamBonus(!Settings.TeamBonus); ShowPage(HostOptionsPage, SettingLabels.TeamBonus); });
-        yield return ($"{SettingLabels.InputDelay}: {SettingLabels.DelayValue(s.ConfiguredDelay)}",
-            () => { s.SetInputDelay(SettingLabels.NextDelay(s.ConfiguredDelay)); ShowPage(HostOptionsPage, SettingLabels.InputDelay); });
-        yield return ("Back", () => ShowPage(MainPage, "Host Settings"));
     }
 
     private static List<(ulong id, string name, ulong lobby)> _friendsCache = new();
@@ -959,6 +941,10 @@ internal static class NativeMenus
             chosen =>
             {
                 if (chosen) return;
+                // Back: the game's title screen plays the back sound for its own save screen, and nothing does for
+                // ours; the title re-selecting Load Game would add the cursor sound (as for the Options screen).
+                try { Manager<UIManager>.instance?.PlayCancelSFX(); } catch (Exception e) { Plugin.Log.LogWarning($"[menu] back sound: {e.Message}"); }
+                QuietSelect(10);
                 try { if (Alive(title)) title.ShowScreen(); } catch (Exception e) { Plugin.Log.LogWarning($"[menu] title show: {e.Message}"); }
                 _reopenAfterSaves = true;
             });
@@ -973,6 +959,61 @@ internal static class NativeMenus
     // The save screen is up (our entries hidden), and the Online page to bring back once it closes without a choice.
     private static bool _inSaveScreen, _reopenAfterSaves;
     private static int _reopenWait;
+
+    /// <summary>
+    /// Options: the mod's Options screen (<see cref="ModOptionsScreen"/>). The title screen hides behind it, as for the
+    /// game's own Options; Back brings the Online page back with the cursor on Options.
+    /// </summary>
+    private static void OpenOptions()
+    {
+        var title = _title;
+        ModOptionsScreen.Open(false, () =>
+        {
+            // Back plays its own sound: the title screen selecting its button again, then the page its Options
+            // entry, would add the cursor's.
+            QuietSelect(10);
+            try { if (Alive(title) && GameBridge.AtTitleScreen) title.ShowScreen(); } catch (Exception e) { Plugin.Log.LogWarning($"[menu] title show: {e.Message}"); }
+            _reopenAfterOptions = true;
+        });
+        _inOptions = true;
+        foreach (var b in _entries) if (Alive(b)) SetActive(b.gameObject, false);
+        if (Alive(_status)) SetActive(_status.gameObject, false);
+        try { EventSystem.current?.SetSelectedGameObject(null); } catch { }
+        try { if (Alive(title)) title.HideScreen(); } catch (Exception e) { Plugin.Log.LogWarning($"[menu] title hide: {e.Message}"); }
+    }
+
+    /// <summary>Test harness: the Online page's Options entry.</summary>
+    internal static void OpenOptionsForTest() => OpenOptions();
+
+    private static bool _inOptions, _reopenAfterOptions;
+
+    private static int _quietSelectUntil = -1;
+
+    /// <summary>No cursor sound for the next frames (a page coming back after Back, which has its own sound).</summary>
+    private static void QuietSelect(int frames) => _quietSelectUntil = Time.frameCount + frames;
+
+    /// <summary>The game's cursor sound (<c>Play_SELECT</c>, posted by its buttons and <see cref="UIManager.PlaySelectSFX"/>)
+    /// is skipped while <see cref="QuietSelect"/> holds.</summary>
+    [HarmonyPatch]
+    private static class P_QuietSelect
+    {
+        private static IEnumerable<System.Reflection.MethodBase> TargetMethods() =>
+            typeof(AK.Wwise.Event).GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.DeclaredOnly)
+                .Where(m => m.Name == "Post" && m.GetParameters().Length > 0 && m.GetParameters()[0].ParameterType == typeof(GameObject));
+
+        private static bool Prefix(AK.Wwise.Event __instance)
+        {
+            if (_quietSelectUntil < 0 || Time.frameCount > _quietSelectUntil || !NativeCode.Is<AK.Wwise.Event>(__instance)) return true;
+            try
+            {
+                if (__instance?.Name != "Play_SELECT") return true;
+                Plugin.Log.LogInfo($"[menu] f{Time.frameCount} cursor sound muted");
+                return false;
+            }
+            catch { }
+            return true;
+        }
+    }
 
     // ================================================================== pause menu
 
@@ -992,10 +1033,11 @@ internal static class NativeMenus
     }
 
     /// <summary>
-    /// Options from the shared pause (battles and cutscenes; elsewhere the pause is local, see <see cref="LocalPause"/>)
-    /// only for the host. A guest's controls page is built from the controllers assigned to that player on each PC, so
-    /// it is empty on every PC but the guest's and ignores the guest's Back there: the menus diverge (findings §7). The
-    /// UI player is synced game state, so every PC skips it on the same frame.
+    /// No Options from the game's shared pause during co-op, for anyone. The shared pause runs on every PC, so a change
+    /// there (volumes, display) would change every PC's own options; a guest's controls page is built from the
+    /// controllers assigned to that player on each PC, so the menus diverged (findings §7). The mod's own Options screen
+    /// (the local pause screen's Options) has this PC's volumes and display instead. The UI player is synced game
+    /// state, so every PC skips it on the same frame; the toast shows on that player's PC.
     /// </summary>
     [HarmonyPatch(typeof(PauseMenu), nameof(PauseMenu.Options))]
     private static class P_PauseOptions
@@ -1005,7 +1047,7 @@ internal static class NativeMenus
             if (!NativeCode.Is<PauseMenu>(__instance) || Session.Instance.Phase != Phase.Running) return true;
             int slot = -1;
             try { slot = GameBridge.SlotOf(GameBridge.Coop?.GetUIInputsPlayer()); } catch { }
-            if (slot <= 0) return true;
+            if (slot < 0) return true;
             Plugin.Log.LogInfo($"[menu] f{Session.Instance.Engine.AppliedFrame} Options from the shared pause blocked for P{slot + 1}");
             if (slot == Session.Instance.LocalSlot)
                 Toast.Show("Open Options from your own pause screen");
@@ -1080,24 +1122,9 @@ internal static class NativeMenus
     private static string PlayersLine(Session s) => string.Join("    ",
         Enumerable.Range(0, InputOverride.SlotCount).Where(i => !string.IsNullOrEmpty(s.SlotName[i])).Select(i => $"P{i + 1} {s.SlotName[i]}"));
 
-    private static string _statusKey;
-
-    /// <summary>What the settings pages' other entries do, shown under the list for the highlighted one.</summary>
-    private static readonly Dictionary<string, string> OptionsHelp = new()
-    {
-        ["Check for Updates"] = "Look for a newer version of the mod",
-        ["Checking for Updates…"] = "Look for a newer version of the mod",
-        ["Send Logs to Host"] = "Send your recent logs to the host,\nto help find a problem",
-        ["Open Logs Folder"] = "Open the folder with this PC's logs",
-        ["Back"] = "Back to the Online menu",
-    };
-
     /// <summary>The status lines for the page showing: on the settings pages, what the highlighted entry does.</summary>
     private static string PageStatus(Session s)
     {
-        if ((_currentPage == OptionsPage || _currentPage == HostOptionsPage) && SelectedEntryKey() is { } key
-            && (SettingLabels.Help(key) ?? (OptionsHelp.TryGetValue(key, out var h) ? h : null)) is { } help)
-            return help;
         if (_currentPage == FriendsPage && _friendsCache.Count == 0) return "No friends are hosting right now";
         return StatusText(s);
     }

@@ -90,6 +90,25 @@ internal static class Diagnostics
         Plugin.Log.LogInfo($"[trace] {count} methods of {classes} traced");
     }
 
+    /// <summary>--sosonline-soundprobe: logs every Wwise event the game posts (which sound a screen plays).</summary>
+    public static void InstallSoundProbe(Harmony harmony)
+    {
+        var prefix = new HarmonyMethod(typeof(Diagnostics).GetMethod(nameof(SoundPrefix), BindingFlags.Static | BindingFlags.NonPublic));
+        int count = 0;
+        foreach (var m in typeof(AK.Wwise.Event).GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly).Where(m => m.Name == "Post"))
+        {
+            if (NativeCode.IsFolded(m)) continue;
+            try { harmony.Patch(m, prefix: prefix); count++; }
+            catch (Exception e) { Plugin.Log.LogWarning($"[trace] can't patch Event.Post: {e.Message}"); }
+        }
+        Plugin.Log.LogInfo($"[trace] {count} sound methods traced");
+    }
+
+    private static void SoundPrefix(AK.Wwise.Event __instance)
+    {
+        try { Plugin.Log.LogInfo($"[sound] f{Time.frameCount} {__instance?.Name}"); } catch { }
+    }
+
     /// <summary>--sosonline-dashprobe: the dash anticipation's timers each frame (battle-entry drift).</summary>
     public static void InstallDashProbe(Harmony harmony)
     {

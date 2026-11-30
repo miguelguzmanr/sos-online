@@ -215,6 +215,41 @@ internal sealed partial class Session
         TeamTiming.SetBonus(r.ReadBoolean());
     }
 
+    /// <summary>The host's settings as a guest's Options screen shows them (display only; nothing plays by them).</summary>
+    public sealed class HostSettingsView
+    {
+        public Settings.RejoinModes Rejoin;
+        public int Delay;
+        public bool OwnTurns, TeamBonus, OpenOnStart;
+        public TeamTiming.Modes TeamTiming;
+    }
+
+    /// <summary>Guest: the host's settings as it last sent them (<see cref="Msg.HostSettings"/>); null until then.</summary>
+    public HostSettingsView HostView { get; private set; }
+
+    private (byte, int, bool, byte, bool, bool)? _hostSettingsSent;
+
+    /// <summary>Host: sends its settings to every guest when they change, and to a new guest (display only).</summary>
+    private void SendHostSettings()
+    {
+        if (!IsHost || !_peers.Any()) return;
+        var now = ((byte)Settings.Rejoin, ConfiguredDelay, Engine.Running ? BattleTurns.OwnTurns : Settings.OwnTurns,
+            (byte)Settings.TeamTiming, Settings.TeamBonus, Settings.OpenOnStart);
+        if (_hostSettingsSent == now) return;
+        _hostSettingsSent = now;
+        foreach (var peer in _peers.Values)
+        {
+            var (w, ms) = Protocol.Begin(Msg.HostSettings);
+            w.Write(now.Item1);
+            w.Write(now.Item2);
+            w.Write(now.Item3);
+            w.Write(now.Item4);
+            w.Write(now.Item5);
+            w.Write(now.Item6);
+            Send(peer.Id, ms, true);
+        }
+    }
+
     /// <summary>
     /// Host: Team Timing changes. During co-op every PC switches on one scheduled frame (battles use it from the next
     /// one on), and the area log keeps it so a catch-up replay switches on the same frame.
@@ -480,7 +515,14 @@ internal sealed partial class Session
 
     private void TryBeginLockstep()
     {
-        if (Phase != Phase.AwaitingReady || _peers.Values.Any(p => !p.Ready)) return;
+        if (Phase != Phase.AwaitingReady) return;
+        if (_peers.Values.Any(p => !p.Ready))
+        {
+            // Who the start waits for (still loading the save, or not on the title screen): "Sending save…" alone
+            // never said, and a friend left in their own game held it up forever without a word.
+            Status = $"Waiting for {string.Join(", ", _peers.Values.Where(p => !p.Ready).Select(p => p.Name))}…";
+            return;
+        }
 
         int seed = TestHarness.TryArg("seed", out var fixedSeed) ? int.Parse(fixedSeed) : new System.Random().Next();
         int delay = ConfiguredDelay > 0 ? ConfiguredDelay : AutoDelay();
@@ -552,8 +594,48 @@ internal sealed partial class Session
         if (Phase != Phase.Running) return;
         StopLockstep(reason);
         _endedAt = Now;
+        if (reason == AtTitleReason)
+        {
+            // Back on the title screen: everyone stays connected, and the host's next Load Game starts co-op again.
+            if (IsHost) { Status = "Hosting. Friends can join from the Online menu."; Toast.Show("Co-op ended. You're still hosting."); }
+            else GuestWaitsAtTitle();
+            return;
+        }
         if (IsHost) CloseAfterEnd();
         else Toast.Show("Co-op ended. You may continue playing.");
+    }
+
+    /// <summary>The reason the host sends when its game went back to the title screen during co-op.</summary>
+    private const string AtTitleReason = "the host went to the title screen";
+
+    /// <summary>This run left the title screen (a run started from it shows it for a few seconds more).</summary>
+    private bool _leftTitle, _endingAtTitle;
+
+    /// <summary>
+    /// Host, every frame of a run: the game went back to the title screen (Pause for Everyone > Return to title, on
+    /// every PC at once). Before, co-op kept running there and the Online page offered no way to end it. Now co-op
+    /// ends for everyone as with End Co-op, on a frame the host picks, but the lobby stays open and friends stay
+    /// connected: the host's next Load Game starts co-op with them again.
+    /// </summary>
+    private void EndIfBackAtTitle()
+    {
+        if (!IsHost || Phase != Phase.Running || _endingAtTitle) return;
+        if (!GameBridge.AtTitleScreen) { _leftTitle = true; return; }
+        // The title level's load ends first (every PC releases it on one frame).
+        if (!_leftTitle || _heldSeq >= 0) return;
+        _endingAtTitle = true;
+        Plugin.Log.LogInfo("[session] back on the title screen during co-op: ending it, still hosting");
+        EndSessionScheduled(AtTitleReason);
+    }
+
+    /// <param name="joining">Still joining, so never in this co-op: its end isn't news, the title screen is.</param>
+    private void GuestWaitsAtTitle(bool joining = false)
+    {
+        WaitingForResync = ResyncWaiting = false;
+        Status = $"Connected as P{LocalSlot + 1}. Waiting for the host to start…";
+        string host = string.IsNullOrEmpty(SlotName[0]) ? "the host" : SlotName[0];
+        Toast.Show(joining ? $"{(host == "the host" ? "The host" : host)} went to the title screen. Waiting for them to start…"
+            : $"Co-op ended. Waiting for {host} to start…");
     }
 
     /// <summary>Seconds the host waits after ending before it disconnects: guests reach the end frame first.</summary>
@@ -714,6 +796,8 @@ internal sealed partial class Session
         }
         _lastUpdate = now;
         if (!Pump()) return;
+        SendHostSettings();
+        EndIfBackAtTitle();
 
         if (_leaveAt >= 0 && now >= _leaveAt)
         {
@@ -1294,8 +1378,26 @@ internal sealed partial class Session
                 break;
             }
             case Msg.Stop:
-                StopLockstep(r.ReadString());
+            {
+                string reason = r.ReadString();
+                bool catchingUp = _catchUp != null;
+                StopLockstep(reason);
+                // Still joining when the host went back to the title screen: wait there with the others. A joiner
+                // that was catching up has a half-replayed copy of the host's game, short of the title screen the
+                // others reached; one waiting to be let in is still in its own game, which joining replaces anyway.
+                // The host's next start needs everyone on the title screen: before, it waited for them forever.
+                if (reason == AtTitleReason)
+                {
+                    bool joining = catchingUp || !GameBridge.AtTitleScreen;
+                    if (joining && GameBridge.Booted && !GameBridge.AtTitleScreen)
+                    {
+                        Plugin.Log.LogInfo($"[session] still joining ({(catchingUp ? "catching up" : "in our own game")}): to the title screen with the others");
+                        GameBridge.LoadTitleScreen();
+                    }
+                    GuestWaitsAtTitle(joining);
+                }
                 break;
+            }
             case Msg.SlotLeft:
             {
                 int leftSlot = r.ReadInt32();
@@ -1317,6 +1419,17 @@ internal sealed partial class Session
                 if (slot != LocalSlot) OnDevice(slot, kind);
                 break;
             }
+            case Msg.HostSettings:
+                HostView = new HostSettingsView
+                {
+                    Rejoin = (Settings.RejoinModes)r.ReadByte(),
+                    Delay = r.ReadInt32(),
+                    OwnTurns = r.ReadBoolean(),
+                    TeamTiming = (TeamTiming.Modes)r.ReadByte(),
+                    TeamBonus = r.ReadBoolean(),
+                    OpenOnStart = r.ReadBoolean(),
+                };
+                break;
             case Msg.AreaFiles:
             {
                 int id = r.ReadInt32();
@@ -1399,6 +1512,7 @@ internal sealed partial class Session
 
     private void SendWelcome(Peer peer)
     {
+        _hostSettingsSent = null; // the new guest gets the host's settings too
         var (w, ms) = Protocol.Begin(Msg.Welcome);
         w.Write(peer.Slot);
         w.Write(peer.Pending);
@@ -1649,6 +1763,7 @@ internal sealed partial class Session
             enterGame();
         });
         Phase = Phase.Running;
+        _leftTitle = _endingAtTitle = false;
         Status = "Co-op running.";
         SaveBackup.SnapshotSession(startFrame > 0 ? "joined" : "co-op started");
         Toast.Show(startFrame > 0 ? "Joining…" : LocalSlot > 0 ? "Co-op started. Joining the party…" : "Co-op started");
@@ -1689,7 +1804,22 @@ internal sealed partial class Session
         if (!_resyncing) ReturnToSolo();
         try { GameBridge.Input?.AutoAssignUnassignedControllers(); } catch { }
         if (InSession) Phase = Phase.Lobby;
-        foreach (var peer in _peers.Values) peer.Ready = false;
+        foreach (var peer in _peers.Values)
+        {
+            peer.Ready = false;
+            if (!IsHost || !peer.Pending) continue;
+            // A friend still joining (waiting, or catching up) when co-op stopped is simply in the lobby now: the next
+            // start takes them like everyone else. Left marked as joining, their input was ignored and that start
+            // stood still waiting for it.
+            Plugin.Log.LogInfo($"[session] {peer.Name} was still joining: in the lobby now");
+            peer.Pending = false;
+            peer.Approved = true;
+            peer.CatchUp = CatchUpStep.None;
+            peer.CatchUpL = -1;
+            peer.ForceStage2 = false;
+            peer.Resyncing = false;
+            peer.LeavingAt = -1;
+        }
     }
 
     // ------------------------------------------------------------------ back to a solo game
@@ -3328,7 +3458,8 @@ internal sealed partial class Session
         if (_catchUp == null || _catchUp.Ff) return;
         _catchUp.Ff = true;
         QualitySettings.vSyncCount = 0;
-        Application.targetFrameRate = -1;
+        // --sosonline-catchupfps=N caps the replay's speed (tests: a joiner still replaying when something happens).
+        Application.targetFrameRate = TestHarness.TryArg("catchupfps", out var fps) && int.TryParse(fps, out var n) && n > 0 ? n : -1;
         try { AkSoundEngine.SetOutputVolume(0, 0f); } catch (Exception e) { Plugin.Log.LogWarning($"[catchup] mute failed: {e.Message}"); }
         _ffCameraCheck = 0;
         KeepCamerasOff();
@@ -3377,6 +3508,8 @@ internal sealed partial class Session
         _peers.Clear();
         Role = Role.None;
         _hostTakesBack = false;
+        HostView = null;
+        _hostSettingsSent = null;
         Phase = Phase.Idle;
         LobbyId = HostId = 0;
         _pendingCall = 0;

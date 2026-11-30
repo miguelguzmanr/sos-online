@@ -88,8 +88,8 @@ internal static class Toast
 
     private static void Build()
     {
-        // Above the game's menus and the menu banner, below the catch-up screen.
-        _canvas = GameUi.CreateCanvas("SosOnline_Toast", 29500);
+        // Above the game's menus, the menu banner, the pause screen and the Options screen; below the catch-up screen.
+        _canvas = GameUi.CreateCanvas("SosOnline_Toast", 29700);
         _group = _canvas.gameObject.AddComponent<CanvasGroup>();
         _group.interactable = false;
         _group.blocksRaycasts = false;

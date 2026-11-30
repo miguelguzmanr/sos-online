@@ -37,6 +37,7 @@ internal static class Overlay
         MenuStatus.Update();
         CatchUpScreen.Update();
         LocalPause.Update();
+        ModOptionsScreen.Update();
 
         if (Open && Time.unscaledTime >= _nextFriendRefresh && Session.Instance.Role == Role.None && !Session.Instance.UsingUdp)
         {

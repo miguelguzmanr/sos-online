@@ -508,6 +508,33 @@ internal static class GameBridge
             Plugin.Log.LogInfo($"[reload] cleared local menu/pause state (menus={closed}, paused={wasPaused}, requests={reqs})");
     }
 
+    /// <summary>The title screen's level.</summary>
+    public const string TitleLevelId = "44a416e48c8d7d345b5e4507eb27e4de";
+
+    /// <summary>
+    /// Loads the title screen from gameplay, as the game's own Return to title does once answered (the title level
+    /// behind a loading screen, no initializer). This PC only: for a PC whose game no longer belongs to anyone.
+    /// </summary>
+    public static bool LoadTitleScreen()
+    {
+        try
+        {
+            var levels = Levels;
+            if (levels == null) { Plugin.Log.LogError("LoadTitleScreen: level manager missing"); return false; }
+            ClearMenusAndPause();
+            levels.LoadLevel(new LevelLoading
+            {
+                levelToLoad = new LevelReference(TitleLevelId),
+                showTransition = true,
+                transitionType = Il2CppType.Of<LoadingScreen>(),
+                removeTransitionWhenDone = true,
+            });
+            Plugin.Log.LogInfo("[title] loading the title screen");
+            return true;
+        }
+        catch (Exception e) { Plugin.Log.LogError($"LoadTitleScreen failed: {e}"); return false; }
+    }
+
     /// <summary>
     /// Loads autosave <paramref name="slotIndex"/> from gameplay, without the title screen. Restores the
     /// managers from the slot (SaveManager.onSaveSlotLoaded), then loads the slot's checkpoint level behind the

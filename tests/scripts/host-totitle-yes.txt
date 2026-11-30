@@ -1,0 +1,3 @@
+# The game's Return to title question (--sosonline-totitle=900): it opens on No; the host moves right to Yes and answers.
+920 UIMoveHorizontal 6 1
+940 UI_Confirm 4

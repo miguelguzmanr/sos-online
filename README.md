@@ -25,7 +25,7 @@ The title screen's **Online** entry: host, join a friend, pick the save, and set
 
 | | |
 |---|---|
-| ![The Online page on the title screen](docs/screenshots/online-menu.png) | ![Host Settings, with help text](docs/screenshots/online-options.png) |
+| ![The Online page on the title screen](docs/screenshots/online-menu.png) | ![Options, with help text](docs/screenshots/online-options.png) |
 
 ### Player bar
 
@@ -37,7 +37,7 @@ Who is playing, top left. In play it shows only each player's icon, plus a statu
 
 ### A pause screen of your own
 
-Start opens a pause screen on your PC only; the game keeps running for everyone else, who see *[P1] Paused* on the right. The host's has **Let Robin In** while a friend waits, and Options, Players, Host Settings and End Co-op. **Pause for Everyone** opens the game's own pause menu on every PC, as in local co-op.
+Start opens a pause screen on your PC only; the game keeps running for everyone else, who see *[P1] Paused* on the right. The host's has **Let Robin In** while a friend waits, and Options, Players and End Co-op. **Pause for Everyone** opens the game's own pause menu on every PC, as in local co-op.
 
 | Alex (host), paused | Sam, the same moment |
 |---|---|
@@ -45,7 +45,7 @@ Start opens a pause screen on your PC only; the game keeps running for everyone 
 
 ### Your character, your turn
 
-In battles each player gets the turns of their own character, and the cursor stays on characters they control. A notice says whose turn it is. (Host Settings → **Battle Turns**: **Original** is the game's own way, a random player each turn.) The host can take over a turn or pass it to another player from their battle pause page, for example when a friend is away.
+In battles each player gets the turns of their own character, and the cursor stays on characters they control. A notice says whose turn it is. (Options → **Battles** → **Battle Turns**: **Original** is the game's own way, a random player each turn.) The host can take over a turn or pass it to another player from their battle pause page, for example when a friend is away.
 
 | Alex: *Your turn* | Sam, the same moment: *[P1]'s turn* |
 |---|---|
@@ -55,7 +55,7 @@ In battles each player gets the turns of their own character, and the cursor sta
 
 ### Team Timing
 
-In the game anyone can press for any timed hit or block, and the best press counts. Host Settings → **Team Timing** keeps that (**Original**, the default), or lets each player time their own: with **Hits Only** you block for your own character; with **None** you also time the hits of your own turns, and a combo is timed by the players of its characters. Characters nobody plays stay team-timed. The timed-hit panel on the right shows only the players whose presses count.
+In the game anyone can press for any timed hit or block, and the best press counts. Options → **Battles** → **Team Timing** keeps that (**Original**, the default), or lets each player time their own: with **Hits Only** you block for your own character; with **None** you also time the hits of your own turns, and a combo is timed by the players of its characters. Characters nobody plays stay team-timed. The timed-hit panel on the right shows only the players whose presses count.
 
 | Alex attacks: only Alex's row (a miss here) | Sam attacks: only Sam's row |
 |---|---|
@@ -63,7 +63,7 @@ In the game anyone can press for any timed hit or block, and the best press coun
 
 ### Timing meter
 
-Mod Settings → **Timing Meter** (also the pause screen's Options) shows after every timed hit and block how early or late each player pressed, on a bar with the timing window. Online it also says how long your game waited for the others. Off by default, and only on your PC.
+Options → **Preferences** → **Timing Meter** shows after every timed hit and block how early or late each player pressed, on a bar with the timing window. Online it also says how long your game waited for the others. It only shows the timing; it never changes it. Off by default, and only on your PC.
 
 | Alex's hit, 50 ms late | Sam's hit, 17 ms late, on Sam's PC |
 |---|---|
@@ -105,7 +105,7 @@ You need Sea of Stars on Steam (Windows) and `SosOnline-<version>.zip` from the 
 
 The bottom-left corner of the title screen shows the mod's version, e.g. *sos-online 0.73*, and shows *(\<version\> available)* when there's a newer release. Nothing is downloaded until you ask:
 
-1. Title screen → **Online** → **Mod Settings** → **Check for Updates** → **Install**. The update is installed only if its signature matches.
+1. Title screen → **Online** → **Options** → **Help** → **Check for Updates** → **Install**. The update is installed only if its signature matches.
 2. **Restart** (through Steam), or **Later**: it runs from the next start.
 
 At start the mod makes one request to GitHub to see whether there's a newer release; nothing personal is sent.
@@ -127,15 +127,15 @@ At start the mod makes one request to GitHub to see whether there's a newer rele
 2. **Friend:** accept the invite, or use **Join Game** in the Steam friends list.
 3. **Host:** pause → **Let Robin In**. When the party next enters an area, everyone holds still for a moment and reloads, and the friend takes a party member. **Return to Area Start** (same pause screen) lets them in at once; the area starts over.
 
-The host's **Online** → **Host Settings** → **Rejoin** decides how friends join: **Require Approval (Safest)**, the default, as above; **Auto (Experimental)**, the same without asking; **Off** only while the host is on the title screen. **Open on Start** opens your game to friends every time it starts.
+The host's **Options** → **Co-op** → **Rejoin** decides how friends join: **Approval**, the default, as above; **Auto**, the same without asking (experimental); **Off** only while the host is on the title screen (the safest). **Open on Start** (same tab) opens your game to friends every time it starts.
 
 **Or start together:** title screen → **Online** → **Host**; friends join, then **Load Game** and pick a save.
 
 **During a session:**
 - **Pause** (Start / Esc) pauses only your screen; the game keeps running for everyone. **Pause for Everyone** opens the game's own pause menu on every PC, e.g. for **Assign Players** (choose who plays whom).
-- **Battles:** each player takes the turns of their own character, and a notice on the right says whose turn it is. The host can switch back to the game's own random turns in **Online** → **Host Settings** → **Battle Turns** → **Original**.
-- **Timed hits and blocks:** anyone can time them, as in the game. With **Host Settings** → **Team Timing** → **Hits Only** each player blocks for their own character; with **None** each player also times their own turns' hits. The host can change it during co-op (pause → **Host Settings**); it applies from the next battle.
-- The players and their connection show in the top-left corner. **Status Bar** (pause → **Options**, or **Online** → **Mod Settings**) hides it during play (**Off**) or adds a detailed line (**Advanced**).
+- **Battles:** each player takes the turns of their own character, and a notice on the right says whose turn it is. The host can switch back to the game's own random turns in **Options** → **Battles** → **Battle Turns** → **Original**.
+- **Timed hits and blocks:** anyone can time them, as in the game. With **Options** → **Battles** → **Team Timing** → **Hits Only** each player blocks for their own character; with **None** each player also times their own turns' hits. The host can change it during co-op (pause → **Options**); it applies from the next battle.
+- The players and their connection show in the top-left corner. **Status Bar** (**Options** → **Preferences**) hides it during play (**Off**) or adds a detailed line (**Advanced**).
 - **Timing Meter** (same places, off by default) shows after every timed hit and block how early or late each player pressed, to help you learn the timing.
 - **Leave Co-op** (pause screen): your character goes back to the party AI and the others keep playing. The host's **End Co-op** ends it for everyone.
 - A friend who joins a save they played before gets their last character in it back, if it's free.
@@ -160,9 +160,9 @@ To go back to one, quit the game and copy the file over the one in the save fold
 
 ## Something went wrong?
 
-**Friends:** choose **Send Logs to Host** (pause screen, or title screen → **Online** → **Mod Settings**). Your game sends your recent logs, a copy of the session's save, and a crash dump if the game crashed, to the host only.
+**Friends:** choose **Send Logs to Host** (**Options** → **Help**, from the pause screen or the title screen's **Online** page). Your game sends your recent logs, a copy of the session's save, and a crash dump if the game crashed, to the host only.
 
-**Host:** press **F8** → **Open logs folder** (or title screen → **Online** → **Mod Settings** → **Open Logs Folder**), and attach the newest `sosonline-*.log` and `state-*.log` to an [issue](https://github.com/miguelguzmanr/sos-online/issues), with roughly what happened and when. The logs contain the Steam names of the players in the session; nothing else personal.
+**Host:** press **F8** → **Open logs folder** (or **Options** → **Help** → **Open Logs Folder**), and attach the newest `sosonline-*.log` and `state-*.log` to an [issue](https://github.com/miguelguzmanr/sos-online/issues), with roughly what happened and when. The logs contain the Steam names of the players in the session; nothing else personal.
 
 ## Credits
 
@@ -171,4 +171,4 @@ To go back to one, quit the game and copy the file over the one in the save fold
 
 ---
 
-Building from source, how it works and how it's tested: see [CLAUDE.md](CLAUDE.md).
+Building from source, how it works and how it's tested: see [CLAUDE.md](CLAUDE.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/TESTING.md](docs/TESTING.md).

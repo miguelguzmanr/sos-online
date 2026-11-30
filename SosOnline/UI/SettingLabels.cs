@@ -16,16 +16,16 @@ internal static class SettingLabels
 
     public static string RejoinValue(Settings.RejoinModes mode) => mode switch
     {
-        Settings.RejoinModes.Auto => "Auto (Experimental)",
+        Settings.RejoinModes.Auto => "Auto",
         Settings.RejoinModes.Off => "Off",
         Settings.RejoinModes.CatchUp => "Catch Up (Test)",
-        _ => "Require Approval (Safest)",
+        _ => "Approval",
     };
 
     /// <summary>The host's choices, safest first. Catch Up (tests only) moves on to the first.</summary>
     public static Settings.RejoinModes NextRejoin(Settings.RejoinModes mode, int dir = 1)
     {
-        var order = new[] { Settings.RejoinModes.Ask, Settings.RejoinModes.Auto, Settings.RejoinModes.Off };
+        var order = new[] { Settings.RejoinModes.Off, Settings.RejoinModes.Ask, Settings.RejoinModes.Auto };
         int i = System.Array.IndexOf(order, mode);
         return i < 0 ? order[0] : order[(i + dir + order.Length) % order.Length];
     }
@@ -63,30 +63,33 @@ internal static class SettingLabels
     public static Settings.StatusBars NextStatusBar(Settings.StatusBars bar, int dir = 1) =>
         (Settings.StatusBars)(((int)bar + dir + 3) % 3);
 
-    /// <summary>What a setting does, for the one under the cursor (two short lines). Null: no help.</summary>
+    public const string CheckForUpdates = "Check for Updates", SendLogs = "Send Logs to Host", AskForLogs = "Ask for Logs",
+        OpenLogs = "Open Logs Folder";
+
+    /// <summary>The help for the setting under the cursor: what each of its values does, one value a line. Null: no help.</summary>
     public static string Help(string key) => key switch
     {
-        OpenOnStart => "Open your game to friends\nevery time it starts",
-        Rejoin => Settings.Rejoin switch
-        {
-            Settings.RejoinModes.Auto => "Friends join without asking, in the\nnext area you enter, after a short reload",
-            Settings.RejoinModes.Off => "Friends join only at the title screen.\nAfter a disconnect, everyone regroups there",
-            _ => "You let each friend in. They join in the\nnext area you enter, after a short reload",
-        },
-        BattleTurns => "Original: a random player takes each turn.\nCustom: you take your own character's turns",
-        TeamTiming => Settings.TeamTiming switch
-        {
-            Lockstep.TeamTiming.Modes.HitsOnly => "Everyone can time hits.\nYou time your own blocks",
-            Lockstep.TeamTiming.Modes.None => "You time your own hits and blocks.\nCombos are timed together",
-            _ => "Everyone can time every hit and block",
-        },
-        TeamBonus => "With Hits Only or None, one timed hit\nor block earns the full team bonus",
-        InputDelay => "Each press waits a moment so every PC stays in step.\nAuto follows the ping. Low 35, Medium 85, High 135 ms",
-        StatusBar => "The players at the top left during play.\nAdvanced adds ping and sync details",
-        TimingMeter => "How early or late each press was\nfor timed hits and blocks",
+        OpenOnStart => "On: open your game to friends every time it starts.\nOff: open it yourself with Host or the pause menu.",
+        Rejoin => "Off: safest. Friends join only at the title screen.\nApproval: safe. You let each friend in.\nAuto: experimental. Friends join without asking.",
+        BattleTurns => "Original: a random player takes each turn.\nCustom: you take your own character's turns.",
+        TeamTiming => "Original: everyone can time every hit and block.\nHits Only: you time your own blocks.\nNone: you time your own hits and blocks.",
+        TeamBonus => "On: with Hits Only or None, one timed hit or block earns the full team bonus.\nOff: the game's own team bonus.",
+        InputDelay => "Auto: follows the ping.\nLow: 35ms. Medium: 85ms. High: 135ms.",
+        StatusBar => "On: the players at the top left during play.\nOff: hidden during play.\nAdvanced: also shows ping and sync details.",
+        TimingMeter => "On: a meter shows how early or late each timed press was.\nIt's only visual: timing doesn't change.\nOff: no meter.",
+        CheckForUpdates => "Look for a newer version of the mod",
+        SendLogs => "Send your recent logs to the host,\nto help find a problem",
+        AskForLogs => "Ask friends to send you their logs",
+        OpenLogs => "Open the folder with this PC's logs",
         _ => null,
     };
 
+    /// <summary>A guest's view of the host's settings (read-only).</summary>
+    public static string SetBy(string host) => $"Set by {host}";
+
+    /// <summary>The help for a row without its own on the tabs that change only this PC.</summary>
+    public const string ThisPcOnly = "Only changes this PC";
+
     /// <summary>The pause screen's help for a setting that is fixed while co-op runs.</summary>
-    public const string Locked = "Set when co-op starts";
+    public const string Locked = "Can't change while playing";
 }
