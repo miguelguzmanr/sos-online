@@ -2363,6 +2363,9 @@ internal sealed partial class Session
         peer.Ready = false;
         peer.CatchUp = CatchUpStep.None;
         peer.LastInputFrame = -1;
+        // A rejoin is a new attempt: a friend who first came in by a reload in place (Approval or Auto set ForceStage2)
+        // rejoins by replay like everyone else. Kept, it sent them to the next area entry and a reload for everyone.
+        peer.ForceStage2 = false;
         // Rejoin by replaying the area log (Stage 3) when there is one: right away, even mid-battle. Otherwise reload in
         // place (Stage 2) at the next moment the game allows saving. A cause that reproduces in the replay makes the
         // replay diverge (CatchUpFailed: reload); one that keeps coming back live is capped by ResyncLimit. (A "same
@@ -2376,9 +2379,11 @@ internal sealed partial class Session
             DropPeer(peer.Id, "went out of sync");
             return;
         }
-        bool replay = CatchUpEnabled && _area.Valid;
+        // The same test the catch-up start makes (UpdateCatchUpHost), so the log says what will happen.
+        bool replay = WantsCatchUp(peer);
         if (!replay) NeedsReload(peer);
-        string how = replay ? $"by replay from f{_area.L}" : $"with a reload ({(CatchUpEnabled ? _area.InvalidReason : "replay off")})";
+        string why = !CatchUpEnabled ? "replay off" : NarrowsDlc(peer) ? "it would narrow the session's DLC" : _area.InvalidReason;
+        string how = replay ? $"by replay from f{_area.L}" : $"with a reload ({why})";
         Plugin.Log.LogInfo($"[resync] {peer.Name} left the run at f{Engine.AppliedFrame}; rejoins {how}");
     }
 
