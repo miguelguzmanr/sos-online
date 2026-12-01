@@ -60,6 +60,9 @@ internal sealed class AreaLog
     public int DelayAtEntry { get; private set; } = 2;
     public List<(int frame, int delay)> Delays { get; } = new();
 
+    /// <summary>The host's battle-turn commands (take over, pass) on frames after L: (frame, command).</summary>
+    public List<(int frame, byte cmd)> Turns { get; } = new();
+
     /// <summary>Frames after L on which a level-up started (its barrier's release): a replay starts it there too.</summary>
     public List<int> LevelUps { get; } = new();
     /// <summary>
@@ -99,6 +102,7 @@ internal sealed class AreaLog
         Bonuses.RemoveAll(e => e.frame <= frame);
         DelayAtEntry = delayAtEntry;
         Delays.RemoveAll(e => e.frame <= frame);
+        Turns.RemoveAll(e => e.frame <= frame);
         LevelUps.RemoveAll(f => f <= frame);
         Additive.RemoveAll(e => e.frame <= frame);
     }
@@ -134,6 +138,12 @@ internal sealed class AreaLog
         if (L >= 0) Plugin.Log.LogInfo($"[catchup] input delay change logged: {delay} from f{frame}");
     }
 
+    public void LogTurn(int frame, byte cmd)
+    {
+        Turns.Add((frame, cmd));
+        if (L >= 0) Plugin.Log.LogInfo($"[catchup] turn command logged: {cmd} at f{frame}");
+    }
+
     /// <summary>Host: slot <paramref name="slot"/> joins (or leaves) the session on <paramref name="frame"/>.</summary>
     public void LogRoster(int frame, int slot, bool join)
     {
@@ -162,6 +172,8 @@ internal sealed class AreaLog
         foreach (var (frame, on) in Bonuses) { w.Write(frame); w.Write(on); }
         w.Write(Delays.Count);
         foreach (var (frame, delay) in Delays) { w.Write(frame); w.Write((byte)delay); }
+        w.Write(Turns.Count);
+        foreach (var (frame, cmd) in Turns) { w.Write(frame); w.Write(cmd); }
         w.Write(LevelUps.Count);
         foreach (int frame in LevelUps) w.Write(frame);
         w.Write(Additive.Count);
@@ -172,7 +184,7 @@ internal sealed class AreaLog
         List<int> levelUps, List<(int frame, string key, double timeBase)> additive,
         TeamTiming.Modes timingAtEntry, List<(int frame, TeamTiming.Modes mode)> timing,
         bool bonusAtEntry, List<(int frame, bool on)> bonuses,
-        List<(int frame, int delay)> delays) ReadRoster(BinaryReader r)
+        List<(int frame, int delay)> delays, List<(int frame, byte cmd)> turns) ReadRoster(BinaryReader r)
     {
         var list = new List<(int, int, bool)>();
         for (int n = r.ReadInt32(); n > 0; n--) list.Add((r.ReadInt32(), r.ReadByte(), r.ReadBoolean()));
@@ -186,11 +198,13 @@ internal sealed class AreaLog
         for (int n = r.ReadInt32(); n > 0; n--) bonuses.Add((r.ReadInt32(), r.ReadBoolean()));
         var delays = new List<(int, int)>();
         for (int n = r.ReadInt32(); n > 0; n--) delays.Add((r.ReadInt32(), r.ReadByte()));
+        var turns = new List<(int, byte)>();
+        for (int n = r.ReadInt32(); n > 0; n--) turns.Add((r.ReadInt32(), r.ReadByte()));
         var levelUps = new List<int>();
         for (int n = r.ReadInt32(); n > 0; n--) levelUps.Add(r.ReadInt32());
         var additive = new List<(int, string, double)>();
         for (int n = r.ReadInt32(); n > 0; n--) additive.Add((r.ReadInt32(), r.ReadString(), r.ReadDouble()));
-        return (list, chars, levelUps, additive, atEntry, timing, bonusAtEntry, bonuses, delays);
+        return (list, chars, levelUps, additive, atEntry, timing, bonusAtEntry, bonuses, delays, turns);
     }
 
     /// <summary>A new lockstep run starts: its frames count from its own start, so nothing of the old run applies.</summary>
@@ -206,6 +220,7 @@ internal sealed class AreaLog
         Timing.Clear();
         Bonuses.Clear();
         Delays.Clear();
+        Turns.Clear();
         LevelUps.Clear();
         Additive.Clear();
     }

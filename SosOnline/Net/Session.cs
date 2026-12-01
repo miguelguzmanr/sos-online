@@ -110,6 +110,8 @@ internal sealed partial class Session
 
     /// <summary>This PC is catching up with the session (Stage 3) and isn't in it yet.</summary>
     public bool CatchingUp => _catchUp != null && Phase == Phase.Running;
+    /// <summary>Host: a joiner is replaying its catch-up now (its CatchUp went out; not merged yet).</summary>
+    public bool JoinerReplaying => _peers.Values.Any(p => p.CatchUp == CatchUpStep.Running);
 
     /// <summary>
     /// Joiner, for the catch-up screen: what it is doing, progress 0..1, frames replayed and left, replay speed
@@ -260,7 +262,8 @@ internal sealed partial class Session
         if (!IsHost || !Engine.Running || Phase != Phase.Running) return;
         int frame = FirstSafeFrame;
         Plugin.Log.LogInfo($"[teamtiming] f{Engine.AppliedFrame} host sets {mode} at f{frame}");
-        foreach (var peer in _peers.Values.Where(p => !p.Pending))
+        // Joiners replaying a catch-up too: theirs went out before this change reached the area log.
+        foreach (var peer in _peers.Values.Where(p => !p.Pending || p.CatchUp == CatchUpStep.Running))
         {
             var (w, ms) = Protocol.Begin(Msg.TeamTiming);
             w.Write(frame);
@@ -281,7 +284,7 @@ internal sealed partial class Session
         if (!IsHost || !Engine.Running || Phase != Phase.Running) return;
         int frame = FirstSafeFrame;
         Plugin.Log.LogInfo($"[teamtiming] f{Engine.AppliedFrame} host sets bonus {on} at f{frame}");
-        foreach (var peer in _peers.Values.Where(p => !p.Pending))
+        foreach (var peer in _peers.Values.Where(p => !p.Pending || p.CatchUp == CatchUpStep.Running))
         {
             var (w, ms) = Protocol.Begin(Msg.TeamBonus);
             w.Write(frame);
@@ -2541,13 +2544,15 @@ internal sealed partial class Session
         if (!IsHost || Phase != Phase.Running) return;
         int frame = FirstSafeFrame;
         Plugin.Log.LogInfo($"[localpause] f{Engine.AppliedFrame} turn command {cmd} at f{frame}");
-        foreach (var peer in _peers.Values.Where(p => !p.Pending))
+        // Joiners replaying a catch-up get it live; later ones (and rejoins) replay it from the area log.
+        foreach (var peer in _peers.Values.Where(p => !p.Pending || p.CatchUp == CatchUpStep.Running))
         {
             var (w, ms) = Protocol.Begin(Msg.TurnCommand);
             w.Write(frame);
             w.Write(cmd);
             Send(peer.Id, ms, true);
         }
+        _area.LogTurn(frame, cmd);
         Engine.Schedule(frame, () => BattleTurns.Apply(cmd, frame));
     }
 
@@ -3300,7 +3305,7 @@ internal sealed partial class Session
         int saveSlot = r.ReadInt32();
         var party = PartySpawn.Read(r);
         int live = r.ReadInt32();
-        var (roster, characters, levelUps, additive, timingAtEntry, timing, bonusAtEntry, bonuses, delays) = AreaLog.ReadRoster(r);
+        var (roster, characters, levelUps, additive, timingAtEntry, timing, bonusAtEntry, bonuses, delays, turns) = AreaLog.ReadRoster(r);
         var dlc = ReadDlc(r);
         bool ownTurns = r.ReadBoolean();
         r.ReadByte(); // the session's Team Timing now; the replay starts from the one at L (timingAtEntry)
@@ -3362,6 +3367,13 @@ internal sealed partial class Session
         {
             Engine.ScheduleDelay(frame, d);
             Plugin.Log.LogInfo($"[catchup] replaying input delay change: {d} from f{frame}");
+        }
+        foreach (var (frame, cmd) in turns)
+        {
+            int at = frame;
+            byte c = cmd;
+            Engine.Schedule(at, () => BattleTurns.Apply(c, at));
+            Plugin.Log.LogInfo($"[catchup] replaying turn command {c} at f{at}");
         }
         foreach (int frame in levelUps)
         {

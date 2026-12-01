@@ -61,6 +61,7 @@ run level-up bash tests/level-up.sh
 run save-p1 env QUIT=1500 bash tests/save-sync.sh --sosonline-saveat=600
 run save-p2 env SAVER=guest QUIT=1500 bash tests/save-sync.sh --sosonline-saveat=600 --sosonline-saveby=1
 run resync env DIVERGE=1600 QUIT=9500 EXTRA="--sosonline-encounter=1500 --sosonline-bot --sosonline-lag=20 --sosonline-jitter=25" bash tests/resync.sh
+run catchup-decisions bash tests/catchup-decisions.sh
 run battle-live bash tests/battle-live.sh
 run dropin-catchup bash tests/dropin.sh
 run dropin-reload env HOSTFLAGS=--sosonline-nocatchup JOINFLAGS=--sosonline-nocatchup bash tests/dropin.sh
