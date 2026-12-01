@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <Compile Include="..\SosOnline\Net\ScheduledEvents.cs" Link="Plugin\ScheduledEvents.cs" />
+    <Compile Include="..\SosOnline\Net\JoinTracker.cs" Link="Plugin\JoinTracker.cs" />
   </ItemGroup>
 
   <ItemGroup>

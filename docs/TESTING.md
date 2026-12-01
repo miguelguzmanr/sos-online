@@ -4,7 +4,7 @@ The test scripts, their flags and how runs stay in the background. The rules eve
 
 ## Unit tests
 
-`SosOnline.Tests\` (xUnit, net6.0) tests the modules that use no game types, compiling their source files directly (the plugin itself needs the game's interop assemblies). Today that is `Net/ScheduledEvents.cs`: a replay gives the same schedule as live play, encode/decode round trips, the trim at area entry, who receives a decision (a joiner replaying included), late events, and what a drop-in gets. No game, no game folder:
+`SosOnline.Tests\` (xUnit, net6.0) tests the modules that use no game types, compiling their source files directly (the plugin itself needs the game's interop assemblies). Today that is `Net/ScheduledEvents.cs`: a replay gives the same schedule as live play, encode/decode round trips, the trim at area entry, who receives a decision (a joiner replaying included), late events, and what a drop-in gets. And `Net/JoinTracker.cs`: one test per drop-in path (catch-up, reload in place with Approval and Auto, return to the area start, postponed and cancelled reloads, re-syncs and their hold, leaving, co-op stopping). No game, no game folder:
 
 ```powershell
 dotnet test SosOnline.Tests
