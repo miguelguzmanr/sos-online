@@ -2,6 +2,15 @@
 
 The test scripts, their flags and how runs stay in the background. The rules every run follows are in [CLAUDE.md](../CLAUDE.md), *Testing*; how the mod works is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
+## Unit tests
+
+`SosOnline.Tests\` (xUnit, net6.0) tests the modules that use no game types, compiling their source files directly (the plugin itself needs the game's interop assemblies). Today that is `Net/ScheduledEvents.cs`: a replay gives the same schedule as live play, encode/decode round trips, the trim at area entry, who receives a decision (a joiner replaying included), late events, and what a drop-in gets. No game, no game folder:
+
+```powershell
+dotnet test SosOnline.Tests
+```
+
+## Game tests
 
 `tests\` runs two game instances on one PC over loopback UDP (no Steam networking), with scripted input, screenshots and per-frame state logs in `BepInEx\SosOnline\`.
 

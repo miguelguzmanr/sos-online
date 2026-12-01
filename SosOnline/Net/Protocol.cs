@@ -37,12 +37,10 @@ internal enum Msg : byte
     PauseStatus = 30, // any → host, host → all: slot, paused on its own PC (local pause screen; display only, never input)
     LeaveRequest = 31, // guest → host: leave the session (chosen in the local pause screen)
     EndAt = 32,       // host → all: frame on which lockstep ends, reason (host chose End session in the local pause screen)
-    AssignCharacter = 33, // host → all: frame, slot, character id (a rejoining guest gets its character back)
     LogChunk = 34,    // guest → host: transfer id, piece index, piece count, bytes (a zip of the guest's logs)
     LogReceived = 35, // host → guest: the logs arrived
     LogRequest = 36,  // host → guests: the host asks for logs (a toast; the guest decides)
     AreaFiles = 37,   // host → guests playing: transfer id, the area entry save files (the host returns to the area start)
-    TurnCommand = 39, // host → all: frame, command (the host takes over or passes the current battle turn)
     Removed = 40,     // host → guest: the host removed you from co-op (a SlotLeft for your slot follows)
     DlcOwned = 38,    // guest → host: the DLC this PC owns, again (the game reads Steam's answer a while after its start)
     PlayersRelease = 41, // host → guests playing: frame (a drop-in stopped before its reload; players move again after it)
@@ -52,15 +50,13 @@ internal enum Msg : byte
     AdditiveReached = 45, // guest → host: step key, frame this PC got to a held step of a level loaded during play
     AdditiveRelease = 46, // host → guests: step key, frame on which every PC runs it
     DeviceKind = 47,  // any → host, host → all: slot, device kind (the Assign Players icon; display only, never input)
-    TeamTiming = 48,  // host → all: frame, mode (the host changed Team Timing; battles use it from the next one on)
-    InputDelay = 49,  // host → all: frame, delay (the host changed Input Delay; every PC switches at the start of frame)
-    TeamBonus = 50,   // host → all: frame, on (the host changed Team Bonus; battles use it from the next one on)
     HostSettings = 51, // host → all: rejoin, input delay, battle turns, team timing, team bonus, open on start (display only: a guest's Options screen)
+    ScheduledEvent = 52, // host → peers running frames: frame, kind, event (a host decision every PC applies on that frame; ScheduledEvents)
 }
 
 internal static class Protocol
 {
-    public const int Version = 26; // 26: the host's battle-turn commands in the area log (CatchUp); 25: Team Bonus (in the rules, its changes, and in the area log), the host's settings for guests (HostSettings); 24: the battle-turn order at the area entry (in CatchUp); 23: mid-session Input Delay changes (InputDelay, in the area log, and in rules); 22: Team Timing (in the rules, its changes, and in the area log); 21: each player's device kind (DeviceKind); 20: barrier for levels loaded during play (AdditiveReached, AdditiveRelease; their releases in the catch-up); 19: the level-up barrier (LevelUpReady, LevelUpRelease, in the area log); 18: DropInSave sends the joiners' names one per line; 17: drop-ins at the next area entry (Booted, DropInSave at the entry); 16: players held still during a drop-in (DropInSave names, PlayersRelease), Welcome says whether the host takes players back; 15: Welcome says whether the host still has to let the joiner in; 14: the session's battle-turn rule; 9: snapshots carry each character's facing; 10: and the game's pause flag; 11: log sharing; 12: character changes in the catch-up, area files; 13: DLC owned and the session's DLC
+    public const int Version = 27; // 27: the host's timed decisions in one message (ScheduledEvent, replacing AssignCharacter, TurnCommand, TeamTiming, InputDelay, TeamBonus) and one list in CatchUp; 26: the host's battle-turn commands in the area log (CatchUp); 25: Team Bonus (in the rules, its changes, and in the area log), the host's settings for guests (HostSettings); 24: the battle-turn order at the area entry (in CatchUp); 23: mid-session Input Delay changes (InputDelay, in the area log, and in rules); 22: Team Timing (in the rules, its changes, and in the area log); 21: each player's device kind (DeviceKind); 20: barrier for levels loaded during play (AdditiveReached, AdditiveRelease; their releases in the catch-up); 19: the level-up barrier (LevelUpReady, LevelUpRelease, in the area log); 18: DropInSave sends the joiners' names one per line; 17: drop-ins at the next area entry (Booted, DropInSave at the entry); 16: players held still during a drop-in (DropInSave names, PlayersRelease), Welcome says whether the host takes players back; 15: Welcome says whether the host still has to let the joiner in; 14: the session's battle-turn rule; 9: snapshots carry each character's facing; 10: and the game's pause flag; 11: log sharing; 12: character changes in the catch-up, area files; 13: DLC owned and the session's DLC
 
     public static (BinaryWriter w, MemoryStream ms) Begin(Msg type)
     {

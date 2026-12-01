@@ -31,6 +31,7 @@ SosOnline/          plugin source (net6.0, references the game's BepInEx interop
   Steam/            steam_api64 flat-API bindings, invites
   UI/               native menus, localization bridge, toasts, debug panel
   Update/           manual updates from signed GitHub releases
+SosOnline.Tests/    unit tests (xUnit) of modules that use no game types: dotnet test SosOnline.Tests
 tests/              two-instance test scripts and input scripts
 tools/install-to-game.ps1   build and install into your own game folder (installs BepInEx first if missing)
 tools/make-release-zip.ps1  build the signed zip players install, in dist/ (nothing uploaded)

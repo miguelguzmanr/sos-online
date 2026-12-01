@@ -80,7 +80,7 @@ internal static class TeamTiming
         BonusBattle = Bonus;
     }
 
-    /// <summary>On the scheduled frame on every PC (<c>Msg.TeamTiming</c>): the host changed the setting during co-op.</summary>
+    /// <summary>On the scheduled frame on every PC (a scheduled event, <c>TeamTimingEvent</c>): the host changed the setting during co-op.</summary>
     public static void Apply(Modes mode, int frame)
     {
         bool changed = mode != Mode;
@@ -89,7 +89,7 @@ internal static class TeamTiming
         if (changed && !S.CatchingUp) Toast.Show($"{SettingLabels.TeamTiming}: {SettingLabels.TeamTimingValue(mode)} from the next battle");
     }
 
-    /// <summary>On the scheduled frame on every PC (<c>Msg.TeamBonus</c>): the host changed Team Bonus during co-op.</summary>
+    /// <summary>On the scheduled frame on every PC (a scheduled event, <c>TeamBonusEvent</c>): the host changed Team Bonus during co-op.</summary>
     public static void ApplyBonus(bool on, int frame)
     {
         bool changed = on != Bonus;

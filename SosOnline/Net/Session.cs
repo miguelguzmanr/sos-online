@@ -83,7 +83,42 @@ internal sealed partial class Session
     public bool CatchUpEnabled = true;
 
     // Host: the current area's entry save and input log.
-    private readonly AreaLog _area = new();
+    private readonly AreaLog _area;
+    // The host's timed decisions: sent, logged for catch-up and scheduled on every PC (in the area log).
+    private readonly ScheduledEvents _events;
+
+    private Session()
+    {
+        _events = new ScheduledEvents(new EngineScheduler(this),
+            () => _peers.Values.Select(p => new ScheduledEvents.Recipient(p.Id, p.Pending, p.CatchUp == CatchUpStep.Running)),
+            (id, body) =>
+            {
+                var (w, ms) = Protocol.Begin(Msg.ScheduledEvent);
+                w.Write(body);
+                Send(id, ms, true);
+            },
+            s => Plugin.Log.LogInfo(s), s => Plugin.Log.LogError(s));
+        _events.Handle<TeamTimingEvent>((f, e) => TeamTiming.Apply((TeamTiming.Modes)e.Mode, f),
+            current: () => new TeamTimingEvent((byte)TeamTiming.Mode), atEntry: e => TeamTiming.SetRule((TeamTiming.Modes)e.Mode));
+        _events.Handle<TeamBonusEvent>((f, e) => TeamTiming.ApplyBonus(e.On, f),
+            current: () => new TeamBonusEvent(TeamTiming.Bonus), atEntry: e => TeamTiming.SetBonus(e.On));
+        // The engine switches delay at the start of the frame, before capturing its input: it has to know beforehand.
+        // A joiner starts lockstep with the entry value (CatchUp), so no atEntry.
+        _events.Handle<InputDelayEvent>((f, e) => Engine.ScheduleDelay(f, e.Delay), schedulesItself: true,
+            current: () => new InputDelayEvent(Engine.Delay));
+        _events.Handle<TurnCommandEvent>((f, e) => BattleTurns.Apply(e.Command, f));
+        _events.Handle<AssignCharacterEvent>((f, e) => GameBridge.AssignCharacter(e.Slot, e.Character));
+        _area = new AreaLog(_events);
+    }
+
+    private sealed class EngineScheduler : ScheduledEvents.IScheduler
+    {
+        private readonly Session _s;
+        public EngineScheduler(Session s) => _s = s;
+        public bool Running => _s.Engine.Running;
+        public int NextFrame => _s.Engine.Frame;
+        public void Schedule(int frame, Action action) => _s.Engine.Schedule(frame, action);
+    }
     // Every PC: the frame of a load release whose area entry autosave is still to be taken (end of that frame).
     private int _entryFrame = -1;
 
@@ -203,19 +238,36 @@ internal sealed partial class Session
     /// The session's rules after its DLC set, in every message that starts lockstep on a PC (Start, DropIn,
     /// DropInReload, CatchUp). The host's own settings while it isn't running yet, else the session's.
     /// </summary>
-    private void WriteRules(BinaryWriter w)
+    /// <param name="at">A joiner's first frame: the values on it, with the host's changes already scheduled up to it.</param>
+    private void WriteRules(BinaryWriter w, int at = -1)
     {
         w.Write(Engine.Running ? BattleTurns.OwnTurns : Settings.OwnTurns);
-        w.Write((byte)(Engine.Running ? TeamTiming.Mode : Settings.TeamTiming));
-        w.Write(Engine.Running ? TeamTiming.Bonus : Settings.TeamBonus);
+        if (Engine.Running)
+        {
+            int applied = Engine.AppliedFrame;
+            w.Write(_events.ValueAt(new TeamTimingEvent((byte)TeamTiming.Mode), applied, Math.Max(at, applied)).Mode);
+            w.Write(_events.ValueAt(new TeamBonusEvent(TeamTiming.Bonus), applied, Math.Max(at, applied)).On);
+        }
+        else
+        {
+            w.Write((byte)Settings.TeamTiming);
+            w.Write(Settings.TeamBonus);
+        }
     }
 
-    private static void ReadRules(BinaryReader r)
+    private readonly record struct Rules(bool OwnTurns, TeamTiming.Modes Timing, bool Bonus)
     {
-        BattleTurns.SetRule(r.ReadBoolean());
-        TeamTiming.SetRule((TeamTiming.Modes)r.ReadByte());
-        TeamTiming.SetBonus(r.ReadBoolean());
+        public static Rules Read(BinaryReader r) => new(r.ReadBoolean(), (TeamTiming.Modes)r.ReadByte(), r.ReadBoolean());
+
+        public void Apply()
+        {
+            BattleTurns.SetRule(OwnTurns);
+            TeamTiming.SetRule(Timing);
+            TeamTiming.SetBonus(Bonus);
+        }
     }
+
+    private static void ReadRules(BinaryReader r) => Rules.Read(r).Apply();
 
     /// <summary>The host's settings as a guest's Options screen shows them (display only; nothing plays by them).</summary>
     public sealed class HostSettingsView
@@ -262,16 +314,7 @@ internal sealed partial class Session
         if (!IsHost || !Engine.Running || Phase != Phase.Running) return;
         int frame = FirstSafeFrame;
         Plugin.Log.LogInfo($"[teamtiming] f{Engine.AppliedFrame} host sets {mode} at f{frame}");
-        // Joiners replaying a catch-up too: theirs went out before this change reached the area log.
-        foreach (var peer in _peers.Values.Where(p => !p.Pending || p.CatchUp == CatchUpStep.Running))
-        {
-            var (w, ms) = Protocol.Begin(Msg.TeamTiming);
-            w.Write(frame);
-            w.Write((byte)mode);
-            Send(peer.Id, ms, true);
-        }
-        _area.LogTiming(frame, mode);
-        Engine.Schedule(frame, () => TeamTiming.Apply(mode, frame));
+        _events.Decide(frame, new TeamTimingEvent((byte)mode));
     }
 
     /// <summary>
@@ -284,15 +327,7 @@ internal sealed partial class Session
         if (!IsHost || !Engine.Running || Phase != Phase.Running) return;
         int frame = FirstSafeFrame;
         Plugin.Log.LogInfo($"[teamtiming] f{Engine.AppliedFrame} host sets bonus {on} at f{frame}");
-        foreach (var peer in _peers.Values.Where(p => !p.Pending || p.CatchUp == CatchUpStep.Running))
-        {
-            var (w, ms) = Protocol.Begin(Msg.TeamBonus);
-            w.Write(frame);
-            w.Write(on);
-            Send(peer.Id, ms, true);
-        }
-        _area.LogBonus(frame, on);
-        Engine.Schedule(frame, () => TeamTiming.ApplyBonus(on, frame));
+        _events.Decide(frame, new TeamBonusEvent(on));
     }
 
     /// <summary>
@@ -309,15 +344,7 @@ internal sealed partial class Session
         int frame = Math.Max(Engine.AppliedFrame + Engine.MaxPendingDelay + 3, _lastDelayChangeFrame + 1);
         _lastDelayChangeFrame = frame;
         Plugin.Log.LogInfo($"[session] f{Engine.AppliedFrame} host sets input delay {target} (configured={configuredDelay}) at f{frame}");
-        foreach (var peer in _peers.Values.Where(p => !p.Pending || p.CatchUp == CatchUpStep.Running))
-        {
-            var (w, ms) = Protocol.Begin(Msg.InputDelay);
-            w.Write(frame);
-            w.Write((byte)target);
-            Send(peer.Id, ms, true);
-        }
-        _area.LogDelay(frame, target);
-        Engine.ScheduleDelay(frame, target);
+        _events.Decide(frame, new InputDelayEvent(target));
     }
 
     private string _sentDlc = "";
@@ -1447,48 +1474,11 @@ internal sealed partial class Session
                 Plugin.Log.LogInfo($"[return] got {files.Count} area entry save file(s) (transfer {id})");
                 break;
             }
-            case Msg.AssignCharacter:
-            {
-                int at = r.ReadInt32();
-                int slot = r.ReadByte();
-                string character = r.ReadString();
-                // A joiner still replaying gets it too: the frame is a live one, ahead of its replay.
-                if (!Engine.Running || at < Engine.Frame) break;
-                Engine.Schedule(at, () => GameBridge.AssignCharacter(slot, character));
+            case Msg.ScheduledEvent:
+                // A decision for a frame this PC has already applied can't be carried out as the others did.
+                if (_events.Receive(r) == ScheduledEvents.Received.Late)
+                    Sync.MarkOutOfSync("a host decision arrived after its frame");
                 break;
-            }
-            case Msg.TurnCommand:
-            {
-                int at = r.ReadInt32();
-                byte cmd = r.ReadByte();
-                if (!Engine.Running) break;
-                Engine.Schedule(at, () => BattleTurns.Apply(cmd, at));
-                break;
-            }
-            case Msg.TeamTiming:
-            {
-                int at = r.ReadInt32();
-                var mode = (TeamTiming.Modes)r.ReadByte();
-                if (!Engine.Running) break;
-                Engine.Schedule(at, () => TeamTiming.Apply(mode, at));
-                break;
-            }
-            case Msg.TeamBonus:
-            {
-                int at = r.ReadInt32();
-                bool on = r.ReadBoolean();
-                if (!Engine.Running) break;
-                Engine.Schedule(at, () => TeamTiming.ApplyBonus(on, at));
-                break;
-            }
-            case Msg.InputDelay:
-            {
-                int at = r.ReadInt32();
-                int delay = r.ReadByte();
-                if (!Engine.Running) break;
-                Engine.ScheduleDelay(at, delay);
-                break;
-            }
             case Msg.Removed:
                 _hostTakesBack = false; // no reconnecting to a game we were removed from
                 Plugin.Log.LogInfo("[session] the host removed this PC from co-op");
@@ -2172,7 +2162,7 @@ internal sealed partial class Session
             LoadBarrier.Release();
             // Every PC autosaves at the end of this frame: a later joiner can catch up from here (Stage 3).
             _entryFrame = frame;
-            if (IsHost) _area.OnLoadReleased(seq, frame, timeBase, Engine.Delay);
+            if (IsHost) _area.OnLoadReleased(seq, frame, timeBase);
             if (_reloadSpawn != null)
             {
                 // The game re-forms the followers around the leader as the level starts; put them back after it.
@@ -2395,7 +2385,7 @@ internal sealed partial class Session
     /// <summary>
     /// Host, every frame of a run: when a guest begins playing (the game hands it the next free character), give it
     /// back the character it last played in this save (this run or an earlier one), if that one is free. Every PC reassigns on the same frame
-    /// (<see cref="Msg.AssignCharacter"/>), joiners still replaying included, and the area log records it for later
+    /// (a scheduled event, <see cref="ScheduledEvents"/>), joiners still replaying included, and the area log records it for later
     /// joiners. (It used to invalidate the log: a guest that re-synced by replay got its character back on merging,
     /// so a second re-sync or drop-in in that area always waited for a reload; the sweep of 2026-11-16.)
     /// </summary>
@@ -2431,19 +2421,7 @@ internal sealed partial class Session
                 {
                     int at = FirstSafeFrame;
                     Plugin.Log.LogInfo($"[characters] {peer.Name} played {before} last in slot {saveSlot} (has {now}): giving it back at f{at}");
-                    foreach (var other in _peers.Values)
-                    {
-                        // Joiners whose CatchUp went out already; earlier ones get it from the log.
-                        if (other.Pending && other.CatchUp != CatchUpStep.Running) continue;
-                        var (w, ms) = Protocol.Begin(Msg.AssignCharacter);
-                        w.Write(at);
-                        w.Write((byte)peer.Slot);
-                        w.Write(before);
-                        Send(other.Id, ms, true);
-                    }
-                    int slot = peer.Slot;
-                    Engine.Schedule(at, () => GameBridge.AssignCharacter(slot, before));
-                    _area.LogCharacter(at, slot, before);
+                    _events.Decide(at, new AssignCharacterEvent(peer.Slot, before));
                     continue; // remembered again once the swap shows
                 }
             }
@@ -2549,16 +2527,7 @@ internal sealed partial class Session
         if (!IsHost || Phase != Phase.Running) return;
         int frame = FirstSafeFrame;
         Plugin.Log.LogInfo($"[localpause] f{Engine.AppliedFrame} turn command {cmd} at f{frame}");
-        // Joiners replaying a catch-up get it live; later ones (and rejoins) replay it from the area log.
-        foreach (var peer in _peers.Values.Where(p => !p.Pending || p.CatchUp == CatchUpStep.Running))
-        {
-            var (w, ms) = Protocol.Begin(Msg.TurnCommand);
-            w.Write(frame);
-            w.Write(cmd);
-            Send(peer.Id, ms, true);
-        }
-        _area.LogTurn(frame, cmd);
-        Engine.Schedule(frame, () => BattleTurns.Apply(cmd, frame));
+        _events.Decide(frame, new TurnCommandEvent(cmd));
     }
 
     /// <summary>Host: removes a player from co-op. Their character goes back to the party AI; they keep playing solo.</summary>
@@ -2914,7 +2883,6 @@ internal sealed partial class Session
     {
         int at = Engine.AppliedFrame + Engine.MaxPendingDelay + 3;
         int joinDelay = Engine.DelayScheduledAt(at);
-        var pendingDelays = Engine.PendingDelaysAfter(at).ToList();
         Engine.ReleasePlayers(at);
         var spawn = spawnAt ?? GameBridge.CaptureParty();
         var slots = _joiners.Select(id => _peers[id].Slot).OrderBy(s => s).ToList();
@@ -2959,16 +2927,10 @@ internal sealed partial class Session
             spawn?.Write(w);
             w.Write(timeBase);
             WriteDlc(w, dlc);
-            WriteRules(w);
+            WriteRules(w, at);
             Send(id, ms, true);
-
-            foreach (var (df, dd) in pendingDelays)
-            {
-                var (dw, dms) = Protocol.Begin(Msg.InputDelay);
-                dw.Write(df);
-                dw.Write((byte)dd);
-                Send(id, dms, true);
-            }
+            // The host's decisions already scheduled after the join frame (those up to it are in the rules and the delay).
+            _events.SendAfter(id, at);
 
             foreach (var (frame, ch) in Engine.BufferedFrom(at).OrderBy(f => f.frame).ToList())
                 for (int s = 0; s < InputOverride.SlotCount; s++)
@@ -3002,13 +2964,9 @@ internal sealed partial class Session
         var spawn = r.ReadBoolean() ? PartySpawn.Read(r) : null;
         double timeBase = r.ReadDouble();
         var dlc = ReadDlc(r);
-        bool ownTurns = r.ReadBoolean();
-        var teamTiming = (TeamTiming.Modes)r.ReadByte();
-        bool teamBonus = r.ReadBoolean();
+        var rules = Rules.Read(r);
         if (Phase == Phase.Running) return;
-        BattleTurns.SetRule(ownTurns);
-        TeamTiming.SetRule(teamTiming);
-        TeamTiming.SetBonus(teamBonus);
+        rules.Apply();
         _awaitingMirrorReload = false;
         Plugin.Log.LogInfo($"[dropin] joining at f{at}, reload slot {saveSlot}, spawn {spawn}");
         BeginLockstep(seed, delay, occupied, at, playerIndex, double.NaN, () => { DlcGate.Apply(dlc, at); ReloadInPlace(at, saveSlot, spawn, timeBase); });
@@ -3220,7 +3178,6 @@ internal sealed partial class Session
     {
         var (w, ms) = Protocol.Begin(Msg.CatchUp);
         w.Write(Engine.Seed);
-        w.Write(_area.DelayAtEntry);
         w.Write(_area.L);
         w.Write(_area.Seq);
         w.Write(_area.ClockBase);
@@ -3259,7 +3216,7 @@ internal sealed partial class Session
                 if (ch[s] == null || s == peer.Slot) continue;
                 SendInputTo(peer.Id, frame, s, ch[s], s == LocalSlot ? ch[InputOverride.SystemChannel] : null);
             }
-        Plugin.Log.LogInfo($"[catchup] {peer.Name}: start at f{_area.L}, {_area.FrameCount} logged frames in {blocks} blocks, {_area.Snapshots.Count} snapshots, {_area.Roster.Count} roster changes, {_area.Characters.Count} character changes, live at f{Engine.AppliedFrame}");
+        Plugin.Log.LogInfo($"[catchup] {peer.Name}: start at f{_area.L}, {_area.FrameCount} logged frames in {blocks} blocks, {_area.Snapshots.Count} snapshots, {_area.Roster.Count} roster changes, {_area.Events.Count} host decisions, live at f{Engine.AppliedFrame}");
     }
 
     /// <summary>Frames per input log message.</summary>
@@ -3297,7 +3254,6 @@ internal sealed partial class Session
     private void OnCatchUp(BinaryReader r)
     {
         int seed = r.ReadInt32();
-        int delay = r.ReadInt32();
         int L = r.ReadInt32();
         int seq = r.ReadInt32();
         double clockBase = r.ReadDouble();
@@ -3310,16 +3266,15 @@ internal sealed partial class Session
         int saveSlot = r.ReadInt32();
         var party = PartySpawn.Read(r);
         int live = r.ReadInt32();
-        var (roster, characters, levelUps, additive, timingAtEntry, timing, bonusAtEntry, bonuses, delays, turns) = AreaLog.ReadRoster(r);
+        var (roster, decisions, levelUps, additive) = AreaLog.ReadRoster(r, _events);
         var dlc = ReadDlc(r);
-        bool ownTurns = r.ReadBoolean();
-        r.ReadByte(); // the session's Team Timing now; the replay starts from the one at L (timingAtEntry)
-        r.ReadBoolean(); // the session's Team Bonus now; the replay starts from the one at L (bonusAtEntry)
+        // The session's rules now; the replay starts from the settings' values at L (decisions.ApplyEntry).
+        var rules = Rules.Read(r);
         var encounter = EncounterPlayers.Read(r);
         if (Phase == Phase.Running) return;
-        BattleTurns.SetRule(ownTurns);
-        TeamTiming.SetRule(timingAtEntry);
-        TeamTiming.SetBonus(bonusAtEntry);
+        BattleTurns.SetRule(rules.OwnTurns);
+        decisions.ApplyEntry();
+        int delay = decisions.Entry(new InputDelayEvent(Engine.Delay)).Delay;
         _awaitingMirrorReload = false;
         bool rejoin = ResyncWaiting || _resyncing;
         Plugin.Log.LogInfo($"[catchup] start at f{L} (load {seq}, clock {clockBase:R}), {live - L} frames behind; save slot {saveSlot}, playing {string.Join(",", playing.Select(s => $"P{s + 1}"))}, party {party}{(rejoin ? "; rejoining after a divergence" : "")}");
@@ -3347,39 +3302,8 @@ internal sealed partial class Session
             }
             Plugin.Log.LogInfo($"[catchup] replaying roster change: P{s + 1} {(join ? "joins" : "leaves")} at f{frame}");
         }
-        foreach (var (frame, slot, character) in characters)
-        {
-            int s = slot;
-            string c = character;
-            Engine.Schedule(frame, () => GameBridge.AssignCharacter(s, c));
-            Plugin.Log.LogInfo($"[catchup] replaying character change: P{s + 1} plays {c} from f{frame}");
-        }
-        foreach (var (frame, mode) in timing)
-        {
-            int at = frame;
-            var m = mode;
-            Engine.Schedule(at, () => TeamTiming.Apply(m, at));
-            Plugin.Log.LogInfo($"[catchup] replaying Team Timing change: {m} from f{at}");
-        }
-        foreach (var (frame, on) in bonuses)
-        {
-            int at = frame;
-            bool b = on;
-            Engine.Schedule(at, () => TeamTiming.ApplyBonus(b, at));
-            Plugin.Log.LogInfo($"[catchup] replaying Team Bonus change: {b} from f{at}");
-        }
-        foreach (var (frame, d) in delays)
-        {
-            Engine.ScheduleDelay(frame, d);
-            Plugin.Log.LogInfo($"[catchup] replaying input delay change: {d} from f{frame}");
-        }
-        foreach (var (frame, cmd) in turns)
-        {
-            int at = frame;
-            byte c = cmd;
-            Engine.Schedule(at, () => BattleTurns.Apply(c, at));
-            Plugin.Log.LogInfo($"[catchup] replaying turn command {c} at f{at}");
-        }
+        // The host's decisions since L, on their frames (later ones arrive live, as ScheduledEvent).
+        decisions.Schedule();
         foreach (int frame in levelUps)
         {
             ScheduleLevelUpRelease(frame);

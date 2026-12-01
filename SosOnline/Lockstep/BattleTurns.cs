@@ -23,7 +23,7 @@ namespace SosOnline.Lockstep;
 /// outside battles, the battle's turn queue), so every PC makes the same choice on the same frame.
 ///
 /// The host can also give a turn away (<see cref="Apply"/>): take it over, or pass it to the next player. Those come
-/// from the host's pause screen as scheduled commands (<c>Msg.TurnCommand</c>); the receiver may control any
+/// from the host's pause screen as scheduled commands (<c>TurnCommandEvent</c>, a scheduled event); the receiver may control any
 /// character for the rest of that turn.
 /// </summary>
 internal static class BattleTurns
@@ -283,7 +283,7 @@ internal static class BattleTurns
     public static bool CanCommand => Running && GameBridge.InBattle && Choosing && CurrentSlot >= 0;
 
     /// <summary>
-    /// Runs on the scheduled frame on every PC (<c>Msg.TurnCommand</c>): gives the current turn to the host
+    /// Runs on the scheduled frame on every PC (<c>TurnCommandEvent</c>, a scheduled event): gives the current turn to the host
     /// (<see cref="CmdTakeOver"/>) or to the next player (<see cref="CmdPass"/>). Nothing happens when no player is
     /// choosing a command any more; every PC sees that the same way.
     /// </summary>

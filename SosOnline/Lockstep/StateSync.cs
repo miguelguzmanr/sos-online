@@ -371,8 +371,20 @@ internal sealed class StateSync
     public int Checks { get; private set; }
     public int SkippedLoading { get; private set; }
     public int DesyncStreak { get; private set; }
-    public bool Desynced => DesyncStreak >= 2;
+    public bool Desynced => DesyncStreak >= 2 || _marked;
     public string LastDesyncReason { get; private set; } = "";
+    private bool _marked;
+
+    /// <summary>
+    /// This PC can't follow the session any more for a reason other than a snapshot (a host decision that came after
+    /// its frame): it counts as out of sync until the next run, so it rejoins as after a mismatch.
+    /// </summary>
+    public void MarkOutOfSync(string reason)
+    {
+        Plugin.Log.LogWarning($"[sync] out of sync: {reason}");
+        _marked = true;
+        LastDesyncReason = reason;
+    }
 
     public void Reset()
     {
@@ -380,6 +392,7 @@ internal sealed class StateSync
         _pendingHost.Clear();
         Corrections = NumberCorrections = Checks = DesyncStreak = SkippedLoading = 0;
         LastDesyncReason = "";
+        _marked = false;
     }
 
     /// <summary>Called by every peer at the end of input application for <paramref name="frame"/>.</summary>
