@@ -32,7 +32,7 @@ internal sealed partial class Session
     {
         string key = r.ReadString();
         int frame = r.ReadInt32();
-        if (peer == null || peer.Pending) return;
+        if (peer == null || Joining(peer)) return;
         AddAdditiveReport(peer.Slot, key, frame);
     }
 
@@ -67,7 +67,7 @@ internal sealed partial class Session
             int release = now + Engine.Delay + 3;
             double timeBase = GameClock.BaseIn(release - now);
             Plugin.Log.LogInfo($"[additive] {key}: reached at {string.Join(", ", bySlot.OrderBy(kv => kv.Key).Select(kv => $"P{kv.Key + 1} f{kv.Value}"))}; release at f{release}");
-            foreach (var peer in _peers.Values.Where(p => !p.Pending || p.CatchUp == CatchUpStep.Running))
+            foreach (var peer in _peers.Values.Where(RunsFrames))
             {
                 var (w, ms) = Protocol.Begin(Msg.AdditiveRelease);
                 w.Write(key);

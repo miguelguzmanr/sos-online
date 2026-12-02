@@ -41,43 +41,17 @@ internal sealed partial class Session
         public double LastHeard;
         /// <summary>When the host accepted this peer: round trips for pings sent before don't count.</summary>
         public double JoinedAt;
-        public bool Ready;
-        /// <summary>Joined while a session was running: drops in at the next area entry.</summary>
-        public bool Pending;
-        /// <summary>Its game has finished starting: a drop-in save can be loaded there right away.</summary>
-        public bool Booted;
-        /// <summary>Host: may drop in. With <see cref="Settings.RejoinModes.Ask"/> a new joiner waits until the host lets them in.</summary>
-        public bool Approved = true;
         /// <summary>Last lockstep frame we received this guest's input for.</summary>
         public int LastInputFrame = -1;
-        /// <summary>Leaving at this frame (deterministic leave); removed once the session is past it.</summary>
-        public int LeavingAt = -1;
         /// <summary>How far this guest's game clock was ahead of ours when it reported ready (seconds).</summary>
         public double ClockLead;
-        /// <summary>Id of the last save transfer sent to this guest (each joiner can have its own in flight).</summary>
-        public int TransferId = -1;
-        /// <summary>Stage 3 progress for a pending joiner.</summary>
-        public CatchUpStep CatchUp;
-        /// <summary>Area entry frame the joiner's catch-up files are from.</summary>
-        public int CatchUpL = -1;
-        public double CatchUpSince;
-        /// <summary>Catch-up isn't possible for this joiner (it failed, or was cancelled): reload in place instead.</summary>
-        public bool ForceStage2;
-        /// <summary>Its game diverged: it leaves on <see cref="LeavingAt"/> and drops in again with a reload in place.</summary>
-        public bool Resyncing;
-        /// <summary>When this guest's recent re-syncs were requested (host clock), for <see cref="ResyncLimit"/>.</summary>
-        public readonly List<double> ResyncTimes = new();
         /// <summary>Lockstep frame the guest reported its latest divergence on.</summary>
         public int DivergedAt = -1;
-        /// <summary>Host clock: don't drop this guest in again before then (it kept going out of sync).</summary>
-        public double HoldUntil;
         /// <summary>Host: this guest's character was checked against the one it played before (since it last began playing).</summary>
         public bool CharacterChecked;
         /// <summary>The DLC this guest owns (Steam app ids, from its hello).</summary>
         public List<int> Dlc = new();
     }
-
-    private enum CatchUpStep { None, Files, Running }
 
     /// <summary>Stage 3 (catch-up by replay) is tried before a reload in place. --sosonline-nocatchup turns it off.</summary>
     public bool CatchUpEnabled = true;
@@ -90,7 +64,7 @@ internal sealed partial class Session
     private Session()
     {
         _events = new ScheduledEvents(new EngineScheduler(this),
-            () => _peers.Values.Select(p => new ScheduledEvents.Recipient(p.Id, p.Pending, p.CatchUp == CatchUpStep.Running)),
+            () => _peers.Values.Select(p => new ScheduledEvents.Recipient(p.Id, Joining(p), Replaying(p))),
             (id, body) =>
             {
                 var (w, ms) = Protocol.Begin(Msg.ScheduledEvent);
@@ -145,8 +119,6 @@ internal sealed partial class Session
 
     /// <summary>This PC is catching up with the session (Stage 3) and isn't in it yet.</summary>
     public bool CatchingUp => _catchUp != null && Phase == Phase.Running;
-    /// <summary>Host: a joiner is replaying its catch-up now (its CatchUp went out; not merged yet).</summary>
-    public bool JoinerReplaying => _peers.Values.Any(p => p.CatchUp == CatchUpStep.Running);
 
     /// <summary>
     /// Joiner, for the catch-up screen: what it is doing, progress 0..1, frames replayed and left, replay speed
@@ -205,17 +177,9 @@ internal sealed partial class Session
     private int _desyncNotifiedFrame = -1;
     private int _lastDelayChangeFrame = -1;
 
+    /// <summary>Connected friends; <c>ready</c> (host): they loaded the save last sent to them.</summary>
     public IEnumerable<(int slot, string name, float rtt, bool ready)> Peers =>
-        _peers.Values.Select(p => (p.Slot, p.Name, p.RttMs, p.Ready));
-
-    public IEnumerable<string> PendingNames => _peers.Values.Where(p => p.Pending).Select(p => p.Name);
-    /// <summary>Host: joiners waiting for the host to let them in (<see cref="Settings.RejoinModes.Ask"/>).</summary>
-    public IEnumerable<(ulong id, int slot, string name)> AwaitingApproval =>
-        _peers.Values.Where(p => p.Pending && !p.Approved).OrderBy(p => p.Slot).Select(p => (p.Id, p.Slot, p.Name));
-    public bool HasPending => _peers.Values.Any(p => p.Pending);
-
-    /// <summary>Host: a pending joiner that drops in by catching up (Stage 3) rather than by a reload.</summary>
-    private bool WantsCatchUp(Peer p) => CatchUpEnabled && !p.ForceStage2 && !NarrowsDlc(p) && (p.CatchUp != CatchUpStep.None || _area.Valid);
+        _peers.Values.Select(p => (p.Slot, p.Name, p.RttMs, IsHost && HasFiles(p)));
 
     /// <summary>The joiner lacks a DLC the session uses: everyone reloads without it (a replay can't switch it off).</summary>
     private static bool NarrowsDlc(Peer p) => DlcGate.Session != null && DlcGate.Session.Any(id => !p.Dlc.Contains(id));
@@ -357,17 +321,6 @@ internal sealed partial class Session
         return ids;
     }
 
-    private bool HasStage2Pending => _peers.Values.Any(Stage2Ready);
-    private bool Stage2Ready(Peer p) => p.Pending && p.Approved && p.Booted && !WantsCatchUp(p) && Now >= p.HoldUntil;
-
-    /// <summary>
-    /// Re-syncs allowed in <see cref="ResyncWindow"/> seconds before the next drop-in waits <see cref="ResyncHold"/>
-    /// seconds. Without it, a difference that each reload brings back made the guest join and leave every few seconds
-    /// (2026-11-15).
-    /// </summary>
-    private const int ResyncLimit = 3;
-    private const double ResyncWindow = 120, ResyncHold = 60;
-
     /// <summary>Guest only: we were admitted mid-session and wait to drop in.</summary>
     public bool WaitingForResync { get; private set; }
     /// <summary>Guest: the host hasn't let this PC in yet (its join mode is Ask).</summary>
@@ -403,7 +356,8 @@ internal sealed partial class Session
     // reloads it in place on another agreed frame, where the party stood.
     private enum DropInStep { None, Saving, Sending }
     private DropInStep _dropIn;
-    private readonly List<ulong> _joiners = new();
+    /// <summary>Host: the players picked for the reload in place or return under way (the tracker's InReload).</summary>
+    private List<Peer> Joiners => PeersOf(Joins.InReload).ToList();
     private int _dropInSaveFrame;
     private int _dropInSlot = -1;
     private string _dropInLevel;
@@ -524,8 +478,6 @@ internal sealed partial class Session
             }
         foreach (var peer in peers)
         {
-            peer.Ready = false;
-            peer.TransferId = _transferId;
             Joins.FilesSent(peer.Id, _transferId);
             foreach (var (name, data) in files)
             {
@@ -547,11 +499,11 @@ internal sealed partial class Session
     private void TryBeginLockstep()
     {
         if (Phase != Phase.AwaitingReady) return;
-        if (_peers.Values.Any(p => !p.Ready))
+        if (_peers.Values.Any(p => !HasFiles(p)))
         {
             // Who the start waits for (still loading the save, or not on the title screen): "Sending save…" alone
             // never said, and a friend left in their own game held it up forever without a word.
-            Status = $"Waiting for {string.Join(", ", _peers.Values.Where(p => !p.Ready).Select(p => p.Name))}…";
+            Status = $"Waiting for {string.Join(", ", _peers.Values.Where(p => !HasFiles(p)).Select(p => p.Name))}…";
             return;
         }
 
@@ -579,7 +531,7 @@ internal sealed partial class Session
         bool auto = _startAuto;
         DlcGate.Apply(dlc, 0);
         BeginLockstep(seed, delay, occupied, 0, null, timeBase, () => GameBridge.EnterGameFromSlot(saveSlot, auto));
-        Joins.CoopStarted(false);
+        Carry(Joins.CoopStarted(false));
     }
 
     /// <summary>
@@ -892,18 +844,11 @@ internal sealed partial class Session
         UpdateCharacters();
         UpdateReturn();
         UpdateDropIn();
-        UpdateCatchUpHost();
+        // Catch-ups move on, and players reaching their leave frame leave (or rejoin, out of sync).
+        if (IsHost && Phase == Phase.Running) Carry(Joins.Tick(Engine.AppliedFrame));
         UpdateCatchUpJoiner();
         if (IsHost && Phase == Phase.Running) { TryReleaseLoad(); TryReleaseLevelUp(); TryReleaseAdditive(); }
         if (Engine.Running) AdditiveBarrier.Update();
-        if (IsHost && Phase == Phase.Running)
-            foreach (var peer in _peers.Values.Where(p => p.LeavingAt >= 0 && Engine.AppliedFrame >= p.LeavingAt).ToList())
-            {
-                if (peer.Resyncing) { RequeueResynced(peer); continue; }
-                DropPeer(peer.Id, "left the session");
-            }
-        if (IsHost && Phase == Phase.Running) Joins.Tick(Engine.AppliedFrame);
-        CompareJoins();
 
         // Drop silent peers (not during lockstep: the engine has its own stall timeout).
         if (Phase != Phase.Running)
@@ -1061,22 +1006,22 @@ internal sealed partial class Session
                     Plugin.Log.LogInfo($"[session] rejected {name}: {reason}");
                     return;
                 }
-                peer = new Peer { Id = from, Slot = slot, Name = name, LastHeard = Now, JoinedAt = Now, Pending = Phase == Phase.Running, Dlc = dlc };
+                peer = new Peer { Id = from, Slot = slot, Name = name, LastHeard = Now, JoinedAt = Now, Dlc = dlc };
                 _peers[from] = peer;
                 SlotPeer[slot] = from;
                 SlotName[slot] = name;
-                if (peer.Pending) ApplyJoinMode(peer);
-                Joins.Connected(from);
-                SendWelcome(peer);
+                Carry(Joins.Connected(from)); // the welcome
+                LogJoinMode(peer);
                 BroadcastRoster();
                 for (int s = 0; s < InputOverride.SlotCount; s++)
                 {
                     if (SlotPaused[s]) SendPauseStatus(peer.Id, s, true);
                     if (s != slot && SlotDevice[s] != 255) SendDevice(peer.Id, s, SlotDevice[s]);
                 }
-                Status = !peer.Approved ? $"{name} wants to join as P{slot + 1}."
-                    : peer.Pending ? $"{name} is joining as P{slot + 1}…" : $"{name} joined as P{slot + 1}";
-                Toast.Show(!peer.Approved ? $"{name} wants to join. Pause to let them in." : Status);
+                bool asking = Joins.StateOf(from) == JoinState.WaitingForApproval;
+                Status = asking ? $"{name} wants to join as P{slot + 1}."
+                    : Joining(peer) ? $"{name} is joining as P{slot + 1}…" : $"{name} joined as P{slot + 1}";
+                Toast.Show(asking ? $"{name} wants to join. Pause to let them in." : Status);
                 Plugin.Log.LogInfo($"[session] {name} joined as slot {slot} (mod {modVersion}, DLC {DlcGate.Describe(dlc)})");
                 if (modVersion != SessionLogs.Build)
                 {
@@ -1089,8 +1034,7 @@ internal sealed partial class Session
             case Msg.Ping: Pong(from, r); break;
             case Msg.Pong: OnPong(peer, r); break;
             case Msg.Booted:
-                if (peer == null || peer.Booted) break;
-                peer.Booted = true;
+                if (peer == null || Joins.Get(peer.Id) is not { Booted: false }) break;
                 Joins.GameStarted(peer.Id);
                 Plugin.Log.LogInfo($"[dropin] {peer.Name}'s game has started");
                 break;
@@ -1103,7 +1047,6 @@ internal sealed partial class Session
             {
                 if (peer == null) return;
                 int transfer = r.ReadInt32();
-                if (transfer == peer.TransferId) peer.Ready = true;
                 Joins.FilesLoaded(peer.Id, transfer);
                 peer.ClockLead = r.ReadDouble() - GameClock.Now;
                 TryBeginLockstep();
@@ -1113,7 +1056,7 @@ internal sealed partial class Session
             {
                 if (peer == null) return;
                 ReadInput(r, out int frame, out int slot, out var input, out var system);
-                if (slot != peer.Slot || peer.Pending) return;
+                if (slot != peer.Slot || Joining(peer)) return;
                 if (frame > peer.LastInputFrame) peer.LastInputFrame = frame;
                 Engine.OnRemoteInput(frame, slot, input, null);
                 // Relay to the other guests (star topology: guests only talk to the host).
@@ -1127,7 +1070,7 @@ internal sealed partial class Session
             case Msg.Loaded:
             {
                 // A joiner catching up replays loads the session finished long ago.
-                if (peer == null || peer.Pending) return;
+                if (peer == null || Joining(peer)) return;
                 int seq = r.ReadInt32();
                 int at = r.ReadInt32();
                 ReportLoaded(peer.Slot, seq, at);
@@ -1135,7 +1078,7 @@ internal sealed partial class Session
             }
             case Msg.LevelUpReady:
             {
-                if (peer == null || peer.Pending) return;
+                if (peer == null || Joining(peer)) return;
                 int seq = r.ReadInt32();
                 int at = r.ReadInt32();
                 ReportLevelUp(peer.Slot, seq, at);
@@ -1145,14 +1088,18 @@ internal sealed partial class Session
                 // Guests also run the comparison themselves; this is for the host's log.
                 break;
             case Msg.CaughtUp:
-                if (peer != null && peer.Pending && peer.CatchUp == CatchUpStep.Running) MergeCaughtUp(peer, r.ReadInt32());
+            {
+                if (peer == null) break;
+                double since = Joins.Get(peer.Id)?.Since ?? Now;
+                var actions = Joins.CaughtUp(peer.Id);
+                if (Has(actions, JoinActionKind.Merge)) MergeCaughtUp(peer, r.ReadInt32(), since);
+                Carry(actions);
                 break;
+            }
             case Msg.CatchUpFailed:
-                if (peer == null || !peer.Pending) return;
+                if (peer == null || !Joining(peer)) return;
                 Plugin.Log.LogWarning($"[catchup] {peer.Name}: replay diverged ({r.ReadString()}); reloading in place instead");
-                peer.CatchUp = CatchUpStep.None;
-                NeedsReload(peer);
-                Joins.ReplayFailed(peer.Id);
+                Carry(Joins.ReplayFailed(peer.Id));
                 break;
             case Msg.Bye:
                 if (peer != null) DropPeer(from, "left");
@@ -1187,27 +1134,18 @@ internal sealed partial class Session
                 break;
             }
             case Msg.LeaveRequest:
-                if (peer == null || peer.Pending || Phase != Phase.Running) return;
+                if (peer == null || Phase != Phase.Running) return;
                 LeaveScheduled(peer);
                 break;
             case Msg.ResyncRequest:
             {
                 string reason = r.ReadString();
                 int divergedAt = r.ReadInt32();
-                if (peer == null || peer.Pending || peer.Resyncing || Phase != Phase.Running) return;
+                // Only from a player in the run (one already leaving just leaves).
+                if (peer == null || Joins.StateOf(peer.Id) != JoinState.Playing || Phase != Phase.Running) return;
                 Plugin.Log.LogWarning($"[resync] {peer.Name}: diverged at f{divergedAt} ({reason}); dropping in again");
                 SaveBackup.SnapshotSession($"desync P{peer.Slot + 1}");
-                peer.Resyncing = true;
                 peer.DivergedAt = divergedAt;
-                double now = Now;
-                peer.ResyncTimes.RemoveAll(t => now - t > ResyncWindow);
-                peer.ResyncTimes.Add(now);
-                if (peer.ResyncTimes.Count >= ResyncLimit)
-                {
-                    peer.HoldUntil = now + ResyncHold;
-                    Plugin.Log.LogWarning($"[resync] {peer.Name}: {peer.ResyncTimes.Count} re-syncs in {ResyncWindow:F0} s; next drop-in in {ResyncHold:F0} s");
-                    Toast.Show($"{peer.Name} keeps going out of sync. Retrying in a minute.");
-                }
                 LeaveScheduled(peer, outOfSync: true);
                 break;
             }
@@ -1519,37 +1457,21 @@ internal sealed partial class Session
         _hostSettingsSent = null; // the new guest gets the host's settings too
         var (w, ms) = Protocol.Begin(Msg.Welcome);
         w.Write(peer.Slot);
-        w.Write(peer.Pending);
-        w.Write(peer.Pending && !peer.Approved);
+        w.Write(Joining(peer));
+        w.Write(Joins.StateOf(peer.Id) == JoinState.WaitingForApproval);
         w.Write(Settings.Rejoin != Settings.RejoinModes.Off);
         Send(peer.Id, ms, true);
     }
 
     /// <summary>
-    /// Host: a friend asks to join a running session. With Ask or Auto they join by a reload in place for everyone
-    /// (Stage 2), with Ask only once the host lets them in from its pause screen; with CatchUp they replay the area
-    /// first (Stage 3). Re-syncing guests don't come through here: they rejoin as before.
+    /// Host: a friend asks to join a running session. With Approval or Auto they join by a reload in place for everyone,
+    /// with Approval only once the host lets them in from its pause screen; with CatchUp they replay the area first.
     /// </summary>
-    private void ApplyJoinMode(Peer peer)
+    private void LogJoinMode(Peer peer)
     {
-        var mode = Settings.Rejoin;
-        peer.Approved = mode != Settings.RejoinModes.Ask;
-        if (mode != Settings.RejoinModes.CatchUp) peer.ForceStage2 = true;
-        Plugin.Log.LogInfo($"[dropin] {peer.Name} asks to join (rejoin {mode}){(peer.Approved ? "" : ": waiting for the host")}");
-    }
-
-    /// <summary>
-    /// Host: a re-syncing guest (or a test joiner) can't come back by replay, so everyone would reload. With Ask that
-    /// waits until the host lets them in, as for a new joiner: a reload the host didn't choose could land mid-scene.
-    /// </summary>
-    private void NeedsReload(Peer peer)
-    {
-        peer.ForceStage2 = true;
-        if (Settings.Rejoin != Settings.RejoinModes.Ask || !peer.Approved) return;
-        peer.Approved = false;
-        SendWelcome(peer);
-        Toast.Show($"{peer.Name} needs a reload to rejoin. Pause to let them in.");
-        Plugin.Log.LogInfo($"[dropin] {peer.Name} rejoins by a reload: waiting for the host");
+        if (!Joining(peer)) return;
+        bool asking = Joins.StateOf(peer.Id) == JoinState.WaitingForApproval;
+        Plugin.Log.LogInfo($"[dropin] {peer.Name} asks to join (rejoin {Settings.Rejoin}){(asking ? ": waiting for the host" : "")}");
     }
 
     private bool _sentBooted;
@@ -1566,10 +1488,8 @@ internal sealed partial class Session
     /// <summary>Host (pause screen): lets a waiting friend in. Everyone reloads at the next area entry.</summary>
     public void LetIn(ulong id)
     {
-        if (!IsHost || !_peers.TryGetValue(id, out var peer) || !peer.Pending || peer.Approved) return;
-        peer.Approved = true;
-        Joins.Approve(id);
-        SendWelcome(peer);
+        if (!IsHost || !_peers.TryGetValue(id, out var peer) || Joins.StateOf(id) != JoinState.WaitingForApproval) return;
+        Carry(Joins.Approve(id)); // the welcome
         Plugin.Log.LogInfo($"[dropin] f{Engine.AppliedFrame} the host let {peer.Name} in");
         Toast.Show($"{peer.Name} joins in the next area");
     }
@@ -1632,6 +1552,7 @@ internal sealed partial class Session
     private void DropPeer(ulong id, string why)
     {
         if (!_peers.Remove(id, out var peer)) return;
+        var tracked = IsHost ? Joins.Get(id) : null;
         if (IsHost) Joins.Disconnected(id);
         LogShare.Forget(id);
         Plugin.Log.LogInfo($"[session] {peer.Name} {why}");
@@ -1641,11 +1562,11 @@ internal sealed partial class Session
             // A guest already leaving that went silent before its leave frame: its last inputs will never come, so
             // it leaves earlier, on the frame after the last one we got (nobody can be past it: we relay its input).
             int leaveFrame = Math.Max(peer.LastInputFrame + 1, Engine.AppliedFrame + 1);
-            if (Phase == Phase.Running && !peer.Pending && Engine.Occupied[peer.Slot] && (peer.LeavingAt < 0 || leaveFrame < peer.LeavingAt))
+            bool inRun = tracked != null && !JoinTracker.IsJoining(tracked.State);
+            if (Phase == Phase.Running && inRun && Engine.Occupied[peer.Slot] && (tracked.LeaveFrame < 0 || leaveFrame < tracked.LeaveFrame))
             {
                 // Everyone has (or will get through us) this guest's input up to the last frame we received, and
                 // nobody can be past the frame after it. From there on the slot is empty on every peer.
-                peer.LeavingAt = leaveFrame;
                 ApplySlotLeave(peer.Slot, leaveFrame);
                 foreach (var other in _peers.Values)
                 {
@@ -1657,7 +1578,7 @@ internal sealed partial class Session
             }
             BroadcastRoster();
             if (Phase == Phase.AwaitingReady) TryBeginLockstep();
-            _joiners.Remove(id);
+            LogJoinStates();
             Status = $"{peer.Name} {why}.";
             // A plain leave in play shows as the game's own notice ("[P3] ROBIN LEFT", GameNoticeName).
             if (Phase != Phase.Running) Toast.Show(Status);
@@ -1810,23 +1731,13 @@ internal sealed partial class Session
         if (!_resyncing) ReturnToSolo();
         try { GameBridge.Input?.AutoAssignUnassignedControllers(); } catch { }
         if (InSession) Phase = Phase.Lobby;
-        if (IsHost) Joins.CoopStopped();
-        foreach (var peer in _peers.Values)
-        {
-            peer.Ready = false;
-            if (!IsHost || !peer.Pending) continue;
-            // A friend still joining (waiting, or catching up) when co-op stopped is simply in the lobby now: the next
-            // start takes them like everyone else. Left marked as joining, their input was ignored and that start
-            // stood still waiting for it.
+        if (!IsHost) return;
+        // A friend still joining (waiting, or catching up) when co-op stopped is simply in the lobby now: the next
+        // start takes them like everyone else. Left marked as joining, their input was ignored and that start stood
+        // still waiting for it. Players leaving are gone.
+        foreach (var peer in _peers.Values.Where(Joining))
             Plugin.Log.LogInfo($"[session] {peer.Name} was still joining: in the lobby now");
-            peer.Pending = false;
-            peer.Approved = true;
-            peer.CatchUp = CatchUpStep.None;
-            peer.CatchUpL = -1;
-            peer.ForceStage2 = false;
-            peer.Resyncing = false;
-            peer.LeavingAt = -1;
-        }
+        Carry(Joins.CoopStopped());
     }
 
     // ------------------------------------------------------------------ back to a solo game
@@ -2030,7 +1941,7 @@ internal sealed partial class Session
                 if (Engine.InSessionAt(s, now) && !bySlot.ContainsKey(s)) return;
             int release = now + Engine.Delay + 3; // as a level load's release (TryReleaseLoad)
             Plugin.Log.LogInfo($"[levelup] level-up {seq}: scene at {string.Join(", ", bySlot.OrderBy(kv => kv.Key).Select(kv => $"P{kv.Key + 1} f{kv.Value}"))}; start at f{release}");
-            foreach (var peer in _peers.Values.Where(p => !p.Pending || p.CatchUp == CatchUpStep.Running))
+            foreach (var peer in _peers.Values.Where(RunsFrames))
             {
                 var (w, ms) = Protocol.Begin(Msg.LevelUpRelease);
                 w.Write(seq);
@@ -2120,7 +2031,7 @@ internal sealed partial class Session
             int release = now + Engine.Delay + 3;
             double timeBase = GameClock.BaseIn(release - now);
             Plugin.Log.LogInfo($"[barrier] load {seq}: reached at {string.Join(", ", bySlot.OrderBy(kv => kv.Key).Select(kv => $"P{kv.Key + 1} f{kv.Value}"))}; release at f{release}");
-            foreach (var peer in _peers.Values.Where(p => !p.Pending || p.CatchUp == CatchUpStep.Running))
+            foreach (var peer in _peers.Values.Where(RunsFrames))
             {
                 var (w, ms) = Protocol.Begin(Msg.LoadRelease);
                 w.Write(seq);
@@ -2216,7 +2127,7 @@ internal sealed partial class Session
         if (IsHost)
         {
             var peer = _peers.Values.FirstOrDefault(p => p.Slot == slot);
-            if (peer != null) { peer.LeavingAt = frame; Joins.Leaves(peer.Id, frame); }
+            if (peer != null) Joins.Leaves(peer.Id, frame);
         }
     }
 
@@ -2333,16 +2244,10 @@ internal sealed partial class Session
         string names = string.Join(", ", _peers.Values.Select(p => p.Name));
         Plugin.Log.LogInfo($"[session] co-op starts from the host's game ({names} joining, delay {delay})");
         BeginLockstep(seed, delay, occupied, 0, null, NextClockBase(Array.Empty<Peer>()), () => { });
-        foreach (var peer in _peers.Values)
-        {
-            peer.Pending = true;
-            peer.Ready = false;
-            ApplyJoinMode(peer);
-            SendWelcome(peer);
-        }
-        Joins.CoopStarted(true);
+        Carry(Joins.CoopStarted(true)); // the welcomes: they join
+        foreach (var peer in _peers.Values) LogJoinMode(peer);
         BroadcastRoster();
-        var asking = _peers.Values.Where(p => !p.Approved).Select(p => p.Name).ToList();
+        var asking = PeersOf(Joins.AwaitingApproval).Select(p => p.Name).ToList();
         if (asking.Count == 0) { Toast.Show($"{PlayerNames.With(_peers.Values.Select(p => p.Name).ToList(), "is", "are")} joining"); return; }
         string ask = $"{PlayerNames.With(asking, "wants", "want")} to join. Pause to let them in.";
         // Two long names don't fit a toast: count them instead (the pause screen names each one).
@@ -2356,40 +2261,6 @@ internal sealed partial class Session
         Status = "Playing solo. Friends can still join.";
         Toast.Show("Everyone left. Friends can still join.");
         Plugin.Log.LogInfo("[session] back to solo");
-    }
-
-    /// <summary>Host: a guest that re-syncs reached its leave frame. It stays connected and drops in again by a reload.</summary>
-    private void RequeueResynced(Peer peer)
-    {
-        peer.Resyncing = false;
-        peer.LeavingAt = -1;
-        peer.Pending = true;
-        peer.Approved = true;
-        peer.Ready = false;
-        peer.CatchUp = CatchUpStep.None;
-        peer.LastInputFrame = -1;
-        // A rejoin is a new attempt: a friend who first came in by a reload in place (Approval or Auto set ForceStage2)
-        // rejoins by replay like everyone else. Kept, it sent them to the next area entry and a reload for everyone.
-        peer.ForceStage2 = false;
-        // Rejoin by replaying the area log (Stage 3) when there is one: right away, even mid-battle. Otherwise reload in
-        // place (Stage 2) at the next moment the game allows saving. A cause that reproduces in the replay makes the
-        // replay diverge (CatchUpFailed: reload); one that keeps coming back live is capped by ResyncLimit. (A "same
-        // point again" rule was dropped: a guest merges well past its divergence, so it could never apply.)
-        if (Settings.Rejoin == Settings.RejoinModes.Off)
-        {
-            Plugin.Log.LogInfo($"[resync] {peer.Name} left the run at f{Engine.AppliedFrame}; rejoin is off");
-            var (w, ms) = Protocol.Begin(Msg.Reject);
-            w.Write("your game went out of sync. Regroup at the title screen.");
-            Send(peer.Id, ms, true);
-            DropPeer(peer.Id, "went out of sync");
-            return;
-        }
-        // The same test the catch-up start makes (UpdateCatchUpHost), so the log says what will happen.
-        bool replay = WantsCatchUp(peer);
-        if (!replay) NeedsReload(peer);
-        string why = !CatchUpEnabled ? "replay off" : NarrowsDlc(peer) ? "it would narrow the session's DLC" : _area.InvalidReason;
-        string how = replay ? $"by replay from f{_area.L}" : $"with a reload ({why})";
-        Plugin.Log.LogInfo($"[resync] {peer.Name} left the run at f{Engine.AppliedFrame}; rejoins {how}");
     }
 
     // ------------------------------------------------------------------ Stage 1: characters
@@ -2412,7 +2283,7 @@ internal sealed partial class Session
         {
             _swapTestDone = true;
             Plugin.Log.LogInfo($"[test] f{Engine.AppliedFrame} forcing a character check for every guest");
-            foreach (var peer in _peers.Values.Where(p => !p.Pending))
+            foreach (var peer in _peers.Values.Where(p => !Joining(p)))
             {
                 peer.CharacterChecked = false;
                 CharacterMemory.Set(GameBridge.LoadedSlot, peer.Id, GameBridge.LastPartyCharacter());
@@ -2421,7 +2292,7 @@ internal sealed partial class Session
         int saveSlot = GameBridge.LoadedSlot;
         foreach (var peer in _peers.Values)
         {
-            if (peer.Pending || peer.LeavingAt >= 0) continue;
+            if (Joins.StateOf(peer.Id) != JoinState.Playing) continue;
             if (!GameBridge.IsPlaying(peer.Slot)) { peer.CharacterChecked = false; continue; }
             string now = GameBridge.CharacterOf(peer.Slot);
             if (string.IsNullOrEmpty(now)) continue;
@@ -2520,11 +2391,16 @@ internal sealed partial class Session
     /// <summary>Host: a guest asked to leave. Same as a drop-out, on a frame every PC can still schedule.</summary>
     private void LeaveScheduled(Peer peer, bool outOfSync = false)
     {
-        if (peer.LeavingAt >= 0 || !Engine.Occupied[peer.Slot]) return;
+        if (Joins.StateOf(peer.Id) != JoinState.Playing || !Engine.Occupied[peer.Slot]) return;
         int frame = Math.Max(FirstSafeFrame, peer.LastInputFrame + 1);
-        peer.LeavingAt = frame;
-        if (outOfSync) Joins.OutOfSync(peer.Id, frame);
-        else Joins.Leaves(peer.Id, frame);
+        if (!outOfSync) Joins.Leaves(peer.Id, frame);
+        else if (Joins.OutOfSync(peer.Id, frame))
+        {
+            var p = Joins.Get(peer.Id);
+            Plugin.Log.LogWarning($"[resync] {peer.Name}: {p.OutOfSyncTimes.Count} re-syncs in {JoinTracker.OutOfSyncWindow:F0} s; next drop-in in {JoinTracker.OutOfSyncHold:F0} s");
+            Toast.Show($"{peer.Name} keeps going out of sync. Retrying in a minute.");
+        }
+        LogJoinStates();
         ApplySlotLeave(peer.Slot, frame);
         foreach (var other in _peers.Values)
         {
@@ -2551,7 +2427,7 @@ internal sealed partial class Session
     public void RemovePlayer(int slot)
     {
         if (!IsHost || Phase != Phase.Running || slot <= 0) return;
-        var peer = _peers.Values.FirstOrDefault(p => p.Slot == slot && !p.Pending);
+        var peer = _peers.Values.FirstOrDefault(p => p.Slot == slot && !Joining(p));
         if (peer == null) return;
         Plugin.Log.LogInfo($"[localpause] f{Engine.AppliedFrame} removing P{slot + 1}");
         var (w, ms) = Protocol.Begin(Msg.Removed);
@@ -2567,7 +2443,7 @@ internal sealed partial class Session
         Plugin.Log.LogInfo($"[localpause] ending the session at f{frame}");
         foreach (var peer in _peers.Values)
         {
-            if (peer.Pending)
+            if (Joining(peer))
             {
                 // Not in the live run yet: nothing to keep in step with.
                 var (ws, mss) = Protocol.Begin(Msg.Stop);
@@ -2624,7 +2500,7 @@ internal sealed partial class Session
         }
         foreach (int slot in missing)
         {
-            var peer = _peers.Values.FirstOrDefault(p => p.Slot == slot && !p.Pending);
+            var peer = _peers.Values.FirstOrDefault(p => p.Slot == slot && !Joining(p));
             if (peer == null) continue;
             bool lost = Transport != null && Transport.IsLost(peer.Id);
             if (lost || waitedMs >= SilentPeerDropMs)
@@ -2653,8 +2529,7 @@ internal sealed partial class Session
     private void UpdateDropIn()
     {
         if (!IsHost) return;
-        if (Phase != Phase.Running) { _dropIn = DropInStep.None; _joiners.Clear(); _saveableFrames = 0; _lastBattleFrame = int.MinValue / 2; return; }
-        _joiners.RemoveAll(id => !_peers.ContainsKey(id));
+        if (Phase != Phase.Running) { _dropIn = DropInStep.None; _saveableFrames = 0; _lastBattleFrame = int.MinValue / 2; return; }
         if (GameBridge.InBattle || GameBridge.InLevelUp || GameBridge.PartyWiped) _lastBattleFrame = Engine.AppliedFrame;
         if (_return != null) return;
         switch (_dropIn)
@@ -2663,21 +2538,20 @@ internal sealed partial class Session
             {
                 // Started at the next area entry (BeginDropInAtEntry), not here. Test scripts that walk inside one area
                 // keep the old trigger (--sosonline-dropinanywhere): a fresh autosave once the game allows saving.
-                if (!TestHarness.TryArg("dropinanywhere", out _) || !HasStage2Pending) { _saveableFrames = 0; return; }
+                if (!TestHarness.TryArg("dropinanywhere", out _) || !Joins.WantsReload) { _saveableFrames = 0; return; }
                 bool settled = Engine.AppliedFrame - _lastBattleFrame >= BattleSettleFrames;
                 _saveableFrames = GameBridge.CanDropInNow && settled ? _saveableFrames + 1 : 0;
                 if (_saveableFrames < 30) return;
                 _saveableFrames = 0;
-                Joins.ReloadChance();
-                foreach (var p in _peers.Values.Where(p => p.Pending && p.CatchUp != CatchUpStep.None).ToList()) CancelCatchUp(p, "a reload in place is starting");
-                _joiners.Clear();
-                _joiners.AddRange(_peers.Values.Where(Stage2Ready).Select(p => p.Id));
-                if (_joiners.Count == 0) return;
+                // Catch-ups under way stop and come in with this reload.
+                var actions = Joins.ReloadChance();
+                Carry(actions);
+                if (!Has(actions, JoinActionKind.StartReload)) return;
                 _dropInSaveFrame = Engine.AppliedFrame + Engine.Delay + 3;
                 _dropInSlot = -1;
-                var joining = _joiners.Select(id => _peers[id].Name).ToList();
+                var joining = Joiners.Select(p => p.Name).ToList();
                 string names = PlayerNames.List(joining);
-                foreach (var peer in _peers.Values.Where(p => !p.Pending))
+                foreach (var peer in _peers.Values.Where(p => !Joining(p)))
                 {
                     var (w, ms) = Protocol.Begin(Msg.DropInSave);
                     w.Write(_dropInSaveFrame);
@@ -2696,7 +2570,7 @@ internal sealed partial class Session
 
             case DropInStep.Saving:
                 if (Engine.AppliedFrame < _dropInSaveFrame || GameBridge.Saving) return;
-                if (_joiners.Count == 0) { CancelDropIn("nobody is joining any more"); return; }
+                if (Joiners.Count == 0) { CancelDropIn("nobody is joining any more"); return; }
                 if (_dropInSlot < 0)
                 {
                     // Every PC tried to save on the same frame and failed the same way (a scene at the area entry):
@@ -2706,14 +2580,16 @@ internal sealed partial class Session
                     return;
                 }
                 _dropInLevel = GameBridge.CurrentLevelId;
-                int files = SendSaveFiles(_joiners.Select(id => _peers[id]), true);
-                Plugin.Log.LogInfo($"[dropin] autosave slot {_dropInSlot} done at f{Engine.AppliedFrame}; sent {files} files to {_joiners.Count} joiner(s)");
+                var picked = Joiners;
+                int files = SendSaveFiles(picked, true);
+                Plugin.Log.LogInfo($"[dropin] autosave slot {_dropInSlot} done at f{Engine.AppliedFrame}; sent {files} files to {picked.Count} joiner(s)");
                 _dropIn = DropInStep.Sending;
                 break;
 
             case DropInStep.Sending:
             {
-                if (_joiners.Count == 0) { CancelDropIn("nobody is joining any more"); return; }
+                var joiners = Joiners;
+                if (joiners.Count == 0) { CancelDropIn("nobody is joining any more"); return; }
                 if (GameBridge.CurrentLevelId != _dropInLevel) { CancelDropIn("the party changed area since the autosave"); return; }
                 // Held players can't start a battle or a scene, but an enemy or a script can: let them play it out.
                 if (!GameBridge.CanDropInNow) { CancelDropIn($"{GameBridge.DropInBlocker ?? "a battle or scene"} started"); return; }
@@ -2723,7 +2599,7 @@ internal sealed partial class Session
                     CancelDropIn($"the joiners weren't ready after {HoldTimeoutFrames / 60} s");
                     return;
                 }
-                if (_joiners.Any(id => !_peers[id].Ready)) return;
+                if (joiners.Any(p => !HasFiles(p))) return;
                 // The guests' own autosaves must be written too (spike A: 120 frames is plenty).
                 if (Engine.AppliedFrame < _dropInSaveFrame + 120) return;
                 JoinNow();
@@ -2742,19 +2618,17 @@ internal sealed partial class Session
     /// </summary>
     private void BeginDropInAtEntry(int release)
     {
-        if (!IsHost || Phase != Phase.Running || _dropIn != DropInStep.None || _return != null || !HasStage2Pending) return;
-        Joins.ReloadChance();
+        if (!IsHost || Phase != Phase.Running || _dropIn != DropInStep.None || _return != null || !Joins.WantsReload) return;
         // A joiner catching up would miss this reload: it comes in with it instead.
-        foreach (var p in _peers.Values.Where(p => p.Pending && p.CatchUp != CatchUpStep.None).ToList()) CancelCatchUp(p, "a reload in place is starting");
-        _joiners.Clear();
-        _joiners.AddRange(_peers.Values.Where(Stage2Ready).Select(p => p.Id));
-        if (_joiners.Count == 0) return;
+        var actions = Joins.ReloadChance();
+        Carry(actions);
+        if (!Has(actions, JoinActionKind.StartReload)) return;
         _dropInSaveFrame = release;
         _dropInSlot = -1;
         _dropInLevel = null;
-        var joining = _joiners.Select(id => _peers[id].Name).ToList();
+        var joining = Joiners.Select(p => p.Name).ToList();
         string names = PlayerNames.List(joining);
-        foreach (var peer in _peers.Values.Where(p => !p.Pending))
+        foreach (var peer in _peers.Values.Where(p => !Joining(p)))
         {
             var (w, ms) = Protocol.Begin(Msg.DropInSave);
             w.Write(release);
@@ -2787,7 +2661,7 @@ internal sealed partial class Session
     /// </summary>
     public bool CanReturnToAreaStart =>
         IsHost && Phase == Phase.Running && _return == null && _dropIn == DropInStep.None && _area.L >= 0 && _area.SaveSlot >= 0
-        && _area.SaveFiles.Count > 0 && !GameBridge.LoadingLevel && _peers.Values.Any(p => p.Pending && !WantsCatchUp(p));
+        && _area.SaveFiles.Count > 0 && !GameBridge.LoadingLevel && Joins.CanReturn;
 
     /// <summary>
     /// Host: everyone, the waiting friends included, reloads this area's entry save on one frame, in place, with the
@@ -2799,18 +2673,15 @@ internal sealed partial class Session
     {
         if (!CanReturnToAreaStart)
         {
-            Toast.Show(IsHost && Phase == Phase.Running && !_peers.Values.Any(p => p.Pending) ? "Nobody is waiting to join" : "Couldn't return to the area start");
+            Toast.Show(IsHost && Phase == Phase.Running && !Joins.AnyJoining ? "Nobody is waiting to join" : "Couldn't return to the area start");
             Plugin.Log.LogInfo("[return] not possible now");
             return;
         }
-        Joins.ReturnChosen();
+        // Choosing the return lets everyone who waits in (holds lifted); catch-ups under way stop and come in too.
+        Carry(Joins.ReturnChosen());
         var files = _area.SaveFiles.ToList();
         _return = new ReturnState { L = _area.L, Slot = _area.SaveSlot, Party = _area.Party, Since = Now };
-        foreach (var p in _peers.Values.Where(p => p.Pending && p.CatchUp != CatchUpStep.None).ToList()) CancelCatchUp(p, "returning to the area start");
-        _joiners.Clear();
-        _joiners.AddRange(_peers.Values.Where(p => p.Pending).Select(p => p.Id));
-        // Choosing the return lets everyone who waits in.
-        foreach (var id in _joiners) { _peers[id].HoldUntil = 0; _peers[id].Approved = true; }
+        var joiners = Joiners;
 
         // This PC: the files go where the game reads its saves, then the game reads them again.
         foreach (var (name, data) in files)
@@ -2821,13 +2692,11 @@ internal sealed partial class Session
         SaveMirror.ReloadSaves();
 
         // Waiting friends: the whole folder with the area entry save in it, as for a drop-in.
-        if (_joiners.Count > 0) SendSaveFiles(_joiners.Select(id => _peers[id]), true, files);
+        if (joiners.Count > 0) SendSaveFiles(joiners, true, files);
         else _transferId++;
         // Friends playing: just those files; they stay in the run.
-        foreach (var peer in _peers.Values.Where(p => !p.Pending))
+        foreach (var peer in _peers.Values.Where(p => !Joining(p)))
         {
-            peer.Ready = false;
-            peer.TransferId = _transferId;
             Joins.FilesSent(peer.Id, _transferId);
             var (w, ms) = Protocol.Begin(Msg.AreaFiles);
             w.Write(_transferId);
@@ -2836,7 +2705,7 @@ internal sealed partial class Session
             Send(peer.Id, ms, true);
         }
         Toast.Show("Returning to the area start…");
-        Plugin.Log.LogInfo($"[return] f{Engine.AppliedFrame}: back to the area entry at f{_return.L} (autosave {_return.Slot}, party {_return.Party}); joining: {string.Join(", ", _joiners.Select(id => _peers[id].Name))}");
+        Plugin.Log.LogInfo($"[return] f{Engine.AppliedFrame}: back to the area entry at f{_return.L} (autosave {_return.Slot}, party {_return.Party}); joining: {string.Join(", ", joiners.Select(p => p.Name))}");
     }
 
     /// <summary>Host, every frame: once every PC has read the area entry save, reload it everywhere.</summary>
@@ -2844,7 +2713,6 @@ internal sealed partial class Session
     {
         if (_return == null) return;
         if (!IsHost || Phase != Phase.Running) { _return = null; return; }
-        _joiners.RemoveAll(id => !_peers.ContainsKey(id));
         string fail = _area.L != _return.L ? "The party left the area. Return cancelled."
             : Now - _return.Since > ReturnTimeoutS ? "Couldn't return to the area start" : null;
         if (fail != null)
@@ -2852,12 +2720,12 @@ internal sealed partial class Session
             Toast.Show(fail);
             Plugin.Log.LogWarning($"[return] cancelled: {fail}");
             _return = null;
-            _joiners.Clear(); // they wait for a drop-in as before
-            Joins.ReloadCancelled();
+            Joins.ReloadCancelled(); // they wait for a drop-in as before
+            LogJoinStates();
             return;
         }
         if (!SaveMirror.ReloadDone || GameBridge.LoadingLevel || GameBridge.Saving) return;
-        if (_peers.Values.Any(p => !p.Ready)) return;
+        if (_peers.Values.Any(p => !HasFiles(p))) return;
         var state = _return;
         _return = null;
         _dropInSlot = state.Slot;
@@ -2879,15 +2747,15 @@ internal sealed partial class Session
     {
         int at = Engine.AppliedFrame + Engine.MaxPendingDelay + 3;
         Engine.ReleasePlayers(at);
-        foreach (var peer in _peers.Values.Where(p => !p.Pending))
+        foreach (var peer in _peers.Values.Where(p => !Joining(p)))
         {
             var (w, ms) = Protocol.Begin(Msg.PlayersRelease);
             w.Write(at);
             Send(peer.Id, ms, true);
         }
         Plugin.Log.LogInfo($"[dropin] f{Engine.AppliedFrame} stopped before the reload ({why}); players released after f{at}");
-        _joiners.Clear();
         Joins.ReloadCancelled();
+        LogJoinStates();
         _dropIn = DropInStep.None;
     }
 
@@ -2908,14 +2776,15 @@ internal sealed partial class Session
         int joinDelay = Engine.DelayScheduledAt(at);
         Engine.ReleasePlayers(at);
         var spawn = spawnAt ?? GameBridge.CaptureParty();
-        var slots = _joiners.Select(id => _peers[id].Slot).OrderBy(s => s).ToList();
+        var joiners = Joiners;
+        var slots = joiners.Select(p => p.Slot).OrderBy(s => s).ToList();
         _area.Invalidate("a player joined");
         // Everyone's clock moves to one base on the join frame; the joiners' clocks came from their own game.
-        double timeBase = NextClockBase(_joiners.Select(id => _peers[id]));
-        var dlc = SessionDlcWith(_joiners.Select(id => _peers[id]));
+        double timeBase = NextClockBase(joiners);
+        var dlc = SessionDlcWith(joiners);
 
         // Everyone already playing: add the slots and reload in place on the join frame.
-        foreach (var peer in _peers.Values.Where(p => !p.Pending))
+        foreach (var peer in _peers.Values.Where(p => !Joining(p)))
         {
             var (w, ms) = Protocol.Begin(Msg.DropInReload);
             w.Write(at);
@@ -2936,9 +2805,9 @@ internal sealed partial class Session
         for (int s = 0; s < occupied.Length; s++) occupied[s] = Engine.InSessionAt(s, at);
 
         // Joiners: start lockstep on the join frame, then get every input already buffered for it and later.
-        foreach (ulong id in _joiners)
+        foreach (var peer in joiners)
         {
-            var peer = _peers[id];
+            ulong id = peer.Id;
             var (w, ms) = Protocol.Begin(Msg.DropIn);
             w.Write(Engine.Seed);
             w.Write(joinDelay);
@@ -2961,17 +2830,16 @@ internal sealed partial class Session
                     if (ch[s] == null || s == peer.Slot) continue;
                     SendInputTo(id, frame, s, ch[s], s == LocalSlot ? ch[InputOverride.SystemChannel] : null);
                 }
-            peer.Pending = false;
             peer.LastInputFrame = at + joinDelay - 1;
         }
+        Joins.Joined();
 
         ScheduleReloadInPlace(at, _dropInSlot, spawn, slots, timeBase, dlc, areaReturn);
         BroadcastRoster();
-        string names = PlayerNames.List(_joiners.Select(id => _peers[id].Name).ToList());
+        string names = PlayerNames.List(joiners.Select(p => p.Name).ToList());
         Status = $"{names} joined.";
         Plugin.Log.LogInfo($"[dropin] {names} (slots {string.Join(",", slots)}) join at f{at}, reload slot {_dropInSlot}, spawn {spawn}, DLC {DlcGate.Describe(dlc)}");
-        _joiners.Clear();
-        Joins.Joined();
+        LogJoinStates();
     }
 
     /// <summary>Guest dropping in: start lockstep on the join frame and load the autosave in place on it.</summary>
@@ -3039,10 +2907,9 @@ internal sealed partial class Session
         foreach (int s in slots) Engine.SetLeaveFrame(s, at);
         if (!IsHost) return;
         Joins.Postponed(_peers.Values.Where(p => slots.Contains(p.Slot)).Select(p => p.Id).ToList());
+        LogJoinStates();
         foreach (var peer in _peers.Values.Where(p => slots.Contains(p.Slot)))
         {
-            peer.Pending = true;
-            peer.Ready = false;
             peer.LastInputFrame = -1;
             var (w, ms) = Protocol.Begin(Msg.DropInAbort);
             Send(peer.Id, ms, true);
@@ -3133,71 +3000,6 @@ internal sealed partial class Session
         return _releaseFrames.TryGetValue(Engine.Frame, out int seq) && _heldSeq != seq && GameBridge.LoadingLevel;
     }
 
-    /// <summary>
-    /// Host, every frame: joiners that can catch up get the area entry save, then the input log since then, then the
-    /// live inputs like everyone else. Nobody already playing waits for them.
-    /// </summary>
-    private void UpdateCatchUpHost()
-    {
-        if (!IsHost || Phase != Phase.Running) return;
-        double now = Now;
-        foreach (var peer in _peers.Values.ToList())
-        {
-            if (!peer.Pending) continue;
-            switch (peer.CatchUp)
-            {
-                case CatchUpStep.None:
-                    if (!peer.Approved || !WantsCatchUp(peer) || _dropIn != DropInStep.None || _joiners.Contains(peer.Id) || now < peer.HoldUntil) break;
-                    peer.CatchUp = CatchUpStep.Files;
-                    peer.CatchUpL = _area.L;
-                    peer.CatchUpSince = now;
-                    int files = SendSaveFiles(new[] { peer }, true, _area.SaveFiles);
-                    Status = $"{peer.Name} is joining…";
-                    Toast.Show($"{peer.Name} is joining");
-                    Plugin.Log.LogInfo($"[catchup] {peer.Name}: catching up from the area entry at f{_area.L} ({Engine.AppliedFrame - _area.L} frames ago); sent {files} files");
-                    break;
-
-                case CatchUpStep.Files:
-                    if (!_area.Valid || _area.L != peer.CatchUpL)
-                    {
-                        // A new area since the files were sent (or the log became unusable): start over from what is there now.
-                        Plugin.Log.LogInfo($"[catchup] {peer.Name}: area log changed ({_area.InvalidReason}); starting over");
-                        peer.CatchUp = CatchUpStep.None;
-                        break;
-                    }
-                    if (!peer.Ready)
-                    {
-                        if (now - peer.CatchUpSince > CatchUpTimeoutS) { CancelCatchUp(peer, "the save transfer took too long"); NeedsReload(peer); }
-                        break;
-                    }
-                    SendCatchUp(peer);
-                    peer.CatchUp = CatchUpStep.Running;
-                    break;
-
-                case CatchUpStep.Running:
-                    if (now - peer.CatchUpSince > CatchUpTimeoutS) { CancelCatchUp(peer, "catching up took too long"); NeedsReload(peer); }
-                    break;
-            }
-        }
-    }
-
-    /// <summary>A catch-up that hasn't merged after this long (seconds, from the save transfer) falls back to Stage 2.</summary>
-    private const double CatchUpTimeoutS = 120;
-
-    /// <summary>Host: stop a joiner's catch-up; it drops in by a reload in place (Stage 2) instead.</summary>
-    private void CancelCatchUp(Peer peer, string why)
-    {
-        Plugin.Log.LogInfo($"[catchup] {peer.Name}: cancelled, {why}");
-        if (peer.CatchUp == CatchUpStep.Running)
-        {
-            var (w, ms) = Protocol.Begin(Msg.DropInAbort);
-            Send(peer.Id, ms, true);
-        }
-        peer.CatchUp = CatchUpStep.None;
-        peer.ForceStage2 = true;
-        peer.Ready = false;
-    }
-
     /// <summary>Host: the joiner has the area entry save. Send it where to start, and every input since.</summary>
     private void SendCatchUp(Peer peer)
     {
@@ -3248,11 +3050,13 @@ internal sealed partial class Session
     private const int InputLogBlock = 600;
 
     /// <summary>Host: the joiner replayed up to the live session. It joins on a frame a little ahead, on every PC.</summary>
-    private void MergeCaughtUp(Peer peer, int joinerFrame)
+    /// <param name="since">When its catch-up started (for the log).</param>
+    private void MergeCaughtUp(Peer peer, int joinerFrame, double since)
     {
         int at = Engine.AppliedFrame + Engine.MaxPendingDelay + 3;
-        // Joiners already replaying get it live; the ones not started yet get it with the area log.
-        foreach (var p in _peers.Values.Where(p => !p.Pending || p == peer || p.CatchUp == CatchUpStep.Running))
+        // Joiners already replaying get it live; the ones not started yet get it with the area log. (The tracker has
+        // this one playing already.)
+        foreach (var p in _peers.Values.Where(RunsFrames))
         {
             var (w, ms) = Protocol.Begin(Msg.Merge);
             w.Write(at);
@@ -3262,15 +3066,12 @@ internal sealed partial class Session
         Engine.AddSlot(peer.Slot, at);
         int slot = peer.Slot;
         Engine.Schedule(at, () => GameBridge.RegisterSlotPlayers(new[] { slot }));
-        peer.Pending = false;
-        peer.CatchUp = CatchUpStep.None;
-        Joins.CaughtUp(peer.Id);
         peer.LastInputFrame = at + Engine.DelayScheduledAt(at) - 1;
         _area.LogRoster(at, slot, true);
         BroadcastRoster();
         Status = $"{peer.Name} joined";
         // No toast: the game's own notice says it when they take a party member ("[P2] SAM JOINED", GameNoticeName).
-        Plugin.Log.LogInfo($"[catchup] {peer.Name} caught up (at f{joinerFrame}, {Now - peer.CatchUpSince:F1} s after the transfer started); joins as slot {slot} at f{at}");
+        Plugin.Log.LogInfo($"[catchup] {peer.Name} caught up (at f{joinerFrame}, {Now - since:F1} s after the transfer started); joins as slot {slot} at f{at}");
     }
 
     /// <summary>
@@ -3474,7 +3275,6 @@ internal sealed partial class Session
         if (_resyncing && !Engine.Running) { _resyncing = false; ReturnToSolo(); }
         _peers.Clear();
         _joins = null;
-        _joinMismatch.Clear();
         _joinSeen.Clear();
         Role = Role.None;
         _hostTakesBack = false;
@@ -3490,7 +3290,6 @@ internal sealed partial class Session
         _dropIn = DropInStep.None;
         _return = null;
         _awaitingReturnReload = false;
-        _joiners.Clear();
         _saveableFrames = 0;
         _sentBooted = false;
         _lastBattleFrame = int.MinValue / 2;

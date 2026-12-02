@@ -34,10 +34,12 @@ internal enum JoinMode { Off, Approval, Auto, Replay }
 
 internal enum JoinActionKind
 {
-    /// <summary>Tell the player whether they still join, and whether the host has to let them in (Msg.Welcome).</summary>
+    /// <summary>Tell the player their slot, whether they still join, and whether the host has to let them in (Msg.Welcome).</summary>
     SendWelcome,
     /// <summary>Their join needs a reload now: the host is asked to let them in again.</summary>
     AskAgain,
+    /// <summary>A player who went out of sync reached their leave frame: they join again (by replay when possible).</summary>
+    Rejoin,
     /// <summary>Send the area entry save (catch-up).</summary>
     SendCatchUpFiles,
     /// <summary>Send where to start replaying and the input log since the area entry.</summary>
@@ -52,7 +54,7 @@ internal enum JoinActionKind
     Merge,
     /// <summary>Refuse the player (rejoin is off) with <see cref="JoinAction.Text"/>.</summary>
     Reject,
-    /// <summary>The player is out of the session (they left).</summary>
+    /// <summary>The player is out of the session (<see cref="JoinAction.Text"/> says why).</summary>
     Drop,
 }
 
@@ -134,6 +136,13 @@ internal sealed class JoinTracker
 
     public IEnumerable<ulong> AwaitingApproval => _players.Values.Where(p => p.State == JoinState.WaitingForApproval).Select(p => p.Id);
     public bool AnyJoining => _players.Values.Any(p => IsJoining(p.State));
+    public bool IsJoiningNow(ulong id) => Get(id) is { } p && IsJoining(p.State);
+    /// <summary>The players picked for the reload in place or return to the area start under way.</summary>
+    public IEnumerable<ulong> InReload => _players.Values.Where(p => p.State == JoinState.InReload).Select(p => p.Id);
+    /// <summary>Someone waits for a reload in place and could come in with one now (<see cref="ReloadChance"/> would start it).</summary>
+    public bool WantsReload => Running && _shared == Shared.None && _players.Values.Any(ReadyForReload);
+    /// <summary>The player's save transfer is loaded (the last one sent to them).</summary>
+    public bool HasFiles(ulong id) => Get(id)?.FilesLoaded == true;
     /// <summary>Someone waits for a reload, and none is under way (the host's area conditions come on top).</summary>
     public bool CanReturn => Running && _shared == Shared.None && _players.Values.Any(p => IsJoining(p.State) && !WantsReplay(p));
 
@@ -151,7 +160,11 @@ internal sealed class JoinTracker
         _players[id] = p;
         var actions = new List<JoinAction>();
         if (Running) EnterJoinMode(p, actions);
-        else p.State = JoinState.InLobby;
+        else
+        {
+            p.State = JoinState.InLobby;
+            actions.Add(new(JoinActionKind.SendWelcome, id));
+        }
         return actions;
     }
 
@@ -169,6 +182,7 @@ internal sealed class JoinTracker
         p.Path = mode == JoinMode.Replay ? JoinPath.Replay : JoinPath.Reload;
         p.State = mode == JoinMode.Approval ? JoinState.WaitingForApproval : JoinState.WaitingToJoin;
         p.Transfer = -1;
+        p.FilesLoaded = false;
         actions.Add(new(JoinActionKind.SendWelcome, p.Id));
     }
 
@@ -230,7 +244,7 @@ internal sealed class JoinTracker
             if (p.State == JoinState.Leaving)
             {
                 _players.Remove(p.Id);
-                actions.Add(new(JoinActionKind.Drop, p.Id));
+                actions.Add(new(JoinActionKind.Drop, p.Id, Text: "left"));
                 continue;
             }
             p.State = JoinState.InLobby;
@@ -244,12 +258,13 @@ internal sealed class JoinTracker
 
     // ---------------------------------------------------------------- leaving and going out of sync
 
-    /// <summary>A playing player leaves on <paramref name="frame"/> (Leave Co-op, or removed by the host).</summary>
-    public void Leaves(ulong id, int frame)
+    /// <summary>A playing player leaves on <paramref name="frame"/> (Leave Co-op, or removed by the host). False: they weren't playing.</summary>
+    public bool Leaves(ulong id, int frame)
     {
-        if (Get(id) is not { State: JoinState.Playing } p) return;
+        if (Get(id) is not { State: JoinState.Playing } p) return false;
         p.State = JoinState.Leaving;
         p.LeaveFrame = frame;
+        return true;
     }
 
     /// <summary>
@@ -315,7 +330,7 @@ internal sealed class JoinTracker
             if (p.State == JoinState.Leaving)
             {
                 _players.Remove(p.Id);
-                actions.Add(new(JoinActionKind.Drop, p.Id));
+                actions.Add(new(JoinActionKind.Drop, p.Id, Text: "left the session"));
             }
             else Requeue(p, actions);
         }
@@ -332,12 +347,13 @@ internal sealed class JoinTracker
         {
             _players.Remove(p.Id);
             actions.Add(new(JoinActionKind.Reject, p.Id, Text: "your game went out of sync. Regroup at the title screen."));
-            actions.Add(new(JoinActionKind.Drop, p.Id));
+            actions.Add(new(JoinActionKind.Drop, p.Id, Text: "went out of sync"));
             return;
         }
         // A rejoin is a new attempt: the path is decided now, whatever it was the first time.
         p.State = JoinState.WaitingToJoin;
         p.Path = JoinPath.Replay;
+        actions.Add(new(JoinActionKind.Rejoin, p.Id));
         if (!WantsReplay(p)) FallBack(p, actions, askAgain: true);
     }
 
@@ -403,8 +419,8 @@ internal sealed class JoinTracker
     private bool ReadyForReload(Player p) => p.State == JoinState.WaitingToJoin && p.Booted && !WantsReplay(p) && _world.Now >= p.NotBefore;
 
     /// <summary>
-    /// The host chose Return to Area Start: every joiner comes in with it (the ones waiting to be let in are let in and
-    /// told), catch-ups under way included; holds are lifted.
+    /// The host chose Return to Area Start: every joiner comes in with it (the ones waiting to be let in are let in: the
+    /// drop-in itself tells them), catch-ups under way included; holds are lifted.
     /// </summary>
     public List<JoinAction> ReturnChosen()
     {
@@ -418,7 +434,6 @@ internal sealed class JoinTracker
         var joining = _players.Values.Where(p => IsJoining(p.State)).ToList();
         foreach (var p in joining)
         {
-            if (p.State == JoinState.WaitingForApproval) actions.Add(new(JoinActionKind.SendWelcome, p.Id));
             p.State = JoinState.InReload;
             p.NotBefore = 0;
         }

@@ -55,6 +55,36 @@ public class JoinTrackerTests
     // ---------------------------------------------------------------- the lobby
 
     [Fact]
+    public void AFriendConnectingInTheLobbyIsWelcomed()
+    {
+        Assert.True(Has(_t.Connected(Sam), JoinActionKind.SendWelcome, Sam));
+        Assert.Equal(JoinState.InLobby, State(Sam));
+        Assert.False(_t.AnyJoining);
+    }
+
+    [Fact]
+    public void FilesCountOnlyForTheLastTransfer()
+    {
+        _t.Connected(Sam);
+        _t.FilesSent(Sam, 1);
+        _t.FilesSent(Sam, 2);
+        _t.FilesLoaded(Sam, 1);
+        Assert.False(_t.HasFiles(Sam));
+        _t.FilesLoaded(Sam, 2);
+        Assert.True(_t.HasFiles(Sam));
+    }
+
+    [Fact]
+    public void FilesLoadedBeforeJoiningDontCountForTheJoin()
+    {
+        _t.Connected(Sam);
+        _t.FilesSent(Sam, 1);
+        _t.FilesLoaded(Sam, 1);
+        _t.CoopStarted(fromGameplay: true);
+        Assert.False(_t.HasFiles(Sam));
+    }
+
+    [Fact]
     public void LobbyStartTakesEveryoneConnected()
     {
         _t.Connected(Sam);
@@ -249,7 +279,7 @@ public class JoinTrackerTests
         Assert.True(_t.CanReturn);
         var actions = _t.ReturnChosen();
         Assert.True(Has(actions, JoinActionKind.StartReturn, Sam));
-        Assert.True(Has(actions, JoinActionKind.SendWelcome, Sam));
+        Assert.False(Has(actions, JoinActionKind.SendWelcome, Sam)); // the drop-in tells them
         Assert.Equal(JoinState.InReload, State(Sam));
         Assert.False(_t.CanReturn);
         _t.Joined();
@@ -299,7 +329,8 @@ public class JoinTrackerTests
         _t.CoopStarted(false);
         _t.OutOfSync(Sam, 50);
         Assert.Equal(JoinState.Rejoining, State(Sam));
-        _t.Tick(50);
+        Assert.Empty(_t.Tick(49));
+        Assert.True(Has(_t.Tick(50), JoinActionKind.Rejoin, Sam));
         Assert.Equal(JoinState.WaitingToJoin, State(Sam));
         Assert.Equal(JoinPath.Replay, _t.Get(Sam).Path);
         Assert.True(Has(_t.Tick(51), JoinActionKind.SendCatchUpFiles, Sam));
@@ -339,6 +370,7 @@ public class JoinTrackerTests
         var actions = _t.Tick(50);
         Assert.True(Has(actions, JoinActionKind.Reject, Sam));
         Assert.True(Has(actions, JoinActionKind.Drop, Sam));
+        Assert.False(Has(actions, JoinActionKind.Rejoin, Sam));
         Assert.Null(_t.StateOf(Sam));
     }
 
@@ -391,6 +423,19 @@ public class JoinTrackerTests
         _t.CoopStarted(false);
         Assert.Empty(_t.Tick(500));
         Assert.Equal(JoinState.Playing, State(Robin));
+    }
+
+    [Fact]
+    public void WantsReloadOnlyWhenSomeoneCanComeInWithOne()
+    {
+        JoinRunning(Sam, JoinMode.Auto);
+        Assert.True(_t.WantsReload);
+        Assert.Equal(new[] { Sam }, _t.ReloadChance().Single(a => a.Kind == JoinActionKind.StartReload).Players);
+        Assert.Equal(new[] { Sam }, _t.InReload);
+        Assert.False(_t.WantsReload); // one under way
+        _t.Joined();
+        Assert.False(_t.WantsReload);
+        Assert.Empty(_t.InReload);
     }
 
     [Fact]

@@ -21,7 +21,7 @@ keeplogs() {
   local name=$1
   for p in 27100 27101 27102; do
     [ -f "$O/log-$p.txt" ] || continue
-    grep -h "\[Error\|Exception\|over 80 characters\|too long for a button\|\[jointracker\] mismatch" "$O/log-$p.txt" | grep -v "During invoking native->managed" | head -5 | sed "s/^/[$p] /" >> "$OUT/$name.txt"
+    grep -h "\[Error\|Exception\|over 80 characters\|too long for a button" "$O/log-$p.txt" | grep -v "During invoking native->managed" | head -5 | sed "s/^/[$p] /" >> "$OUT/$name.txt"
     cp "$O/log-$p.txt" "$OUT/$name-log-$p.txt"
   done
 }
