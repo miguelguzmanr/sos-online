@@ -47,7 +47,9 @@ want_turns = "custom" if turns != "0" else "original"
 names = {m.lower(): m for m in ("Original", "HitsOnly", "None")}
 b1 = "on" if bonus != "0" else "off"
 b2 = "on" if bonus2 != "0" else "off"
-want = {f"turns {want_turns}, timing {names[team]}/{names[team]}, bonus {b1}/{b1}", f"turns {want_turns}, timing {names[team2]}/{names[team2]}, bonus {b2}/{b2}"}
+# Solo Timing: nobody in these runs turns it on.
+want = {f"turns {want_turns}, timing {names[team]}/{names[team]}, bonus {b1}/{b1}, solo 0/0",
+        f"turns {want_turns}, timing {names[team2]}/{names[team2]}, bonus {b2}/{b2}, solo 0/0"}
 if None in host.values(): print(f"{name}: host snapshots without rules"); ok = False
 if set(values) != want:
     print(f"{name}: host rules {values}, expected {sorted(want)}"); ok = False
