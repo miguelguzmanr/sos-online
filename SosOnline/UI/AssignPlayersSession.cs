@@ -288,7 +288,7 @@ internal static class AssignPlayersSession
         for (int slot = 0; slot < chosen.Length; slot++)
             if (GameBridge.SlotPlayerIndex[slot] != chosen[slot]) { GameBridge.SlotPlayerIndex[slot] = chosen[slot]; changed = true; }
         if (!changed) return;
-        LockstepEngine.RemapPlayers();
+        LockstepGame.RemapPlayers();
         ControllerRouting.RouteLocalDevicesTo(GameBridge.PlayerForSlot(Session.Instance.LocalSlot));
         Plugin.Log.LogInfo($"[assign] slots now drive players: {string.Join(", ", Enumerable.Range(0, chosen.Length).Select(sl => $"slot {sl}→P{chosen[sl] + 1}"))}");
     }

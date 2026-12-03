@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using Rewired;
 
 namespace SosOnline.Lockstep;
 
@@ -25,8 +24,22 @@ internal enum ActionBits : ushort
     NegRepeating = 1 << 12,
 }
 
-/// <summary>The ordered list of Rewired actions. Index into this table is what goes on the wire.</summary>
-internal static class ActionTable
+/// <summary>
+/// Input channels: 0..2 are session slots (host = 0), <see cref="System"/> is Rewired's System player, which the game
+/// uses for menus outside of gameplay; it always follows the host.
+/// </summary>
+internal static class Channels
+{
+    public const int Slots = 3;
+    public const int System = Slots;
+    public const int Count = Slots + 1;
+}
+
+/// <summary>
+/// The ordered list of Rewired actions. Index into this table is what goes on the wire. Read from the game by
+/// <see cref="TryBuild"/> (InputCapture.cs).
+/// </summary>
+internal static partial class ActionTable
 {
     public static int[] Ids = Array.Empty<int>();
     public static string[] Names = Array.Empty<string>();
@@ -35,20 +48,15 @@ internal static class ActionTable
     public static uint Hash { get; private set; }
     public static bool Ready => Ids.Length > 0;
 
-    public static bool TryBuild()
+    /// <summary>Sets the table from the game's actions (ids and names, any order).</summary>
+    public static void Set(IEnumerable<(int id, string name)> actions)
     {
-        if (Ready) return true;
-        if (!ReInput.isReady) return false;
-        var list = new List<(int id, string name)>();
-        var actions = ReInput.mapping.Actions.ToList();
-        for (int i = 0; i < actions.Count; i++)
-        {
-            var a = actions[i];
-            list.Add((a.id, a.name));
-        }
+        var list = new List<(int id, string name)>(actions);
         list.Sort((x, y) => x.id.CompareTo(y.id));
         Ids = new int[list.Count];
         Names = new string[list.Count];
+        IndexById.Clear();
+        IndexByName.Clear();
         uint h = 2166136261;
         for (int i = 0; i < list.Count; i++)
         {
@@ -60,8 +68,6 @@ internal static class ActionTable
             h = (h ^ (uint)list[i].id) * 16777619;
         }
         Hash = h;
-        Plugin.Log.LogInfo($"[input] {Ids.Length} Rewired actions, hash {Hash:X8}: {string.Join(", ", Names)}");
-        return true;
     }
 
     public static int IndexOf(int actionId) => IndexById.TryGetValue(actionId, out var i) ? i : -1;

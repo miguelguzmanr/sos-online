@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
-using Rewired;
-using SosOnline.Game;
 
 namespace SosOnline.Lockstep;
 
@@ -13,11 +11,19 @@ namespace SosOnline.Lockstep;
 /// Every Unity frame (right after Rewired polls hardware) each peer:
 ///   1. captures its local input and schedules it for frame <c>Frame + Delay</c>, sending it to the others;
 ///   2. waits until every occupied slot's input for <c>Frame</c> is present;
-///   3. feeds those inputs to the game through <see cref="InputOverride"/>.
-/// Combined with a fixed time step this makes all peers run the same simulation.
+///   3. feeds those inputs to the game (<see cref="ILockstepGame.SetInput"/>, through InputOverride in the game).
+/// Combined with a fixed time step this makes all peers run the same simulation. Everything it needs from the game goes
+/// through <see cref="ILockstepGame"/>, so it runs without the game in unit tests.
 /// </summary>
 internal sealed class LockstepEngine
 {
+    private readonly ILockstepGame _game;
+
+    public LockstepEngine(ILockstepGame game)
+    {
+        _game = game;
+    }
+
     public bool Running { get; private set; }
     public int Frame { get; private set; }
     public int Delay { get; private set; }
@@ -29,7 +35,7 @@ internal sealed class LockstepEngine
     /// release (spike B: a replay reproduces another run's frames).
     /// </summary>
     public int RngFrameOffset;
-    public bool[] Occupied { get; private set; } = new bool[InputOverride.SlotCount];
+    public bool[] Occupied { get; private set; } = new bool[Channels.Slots];
 
     public float LastStallMs { get; private set; }
 
@@ -62,10 +68,10 @@ internal sealed class LockstepEngine
     public int NewestKnownFrame { get; private set; } = -1;
 
     /// <summary>First frame a slot no longer takes part in (int.MaxValue = still in).</summary>
-    private readonly int[] _leaveFrame = new int[InputOverride.SlotCount];
+    private readonly int[] _leaveFrame = new int[Channels.Slots];
 
     /// <summary>First frame a slot takes part in (0 for the slots present at the start).</summary>
-    private readonly int[] _joinFrame = new int[InputOverride.SlotCount];
+    private readonly int[] _joinFrame = new int[Channels.Slots];
 
     /// <summary>The frame this run started on (0, or the join frame on a PC that dropped in).</summary>
     public int StartFrame { get; private set; }
@@ -90,7 +96,7 @@ internal sealed class LockstepEngine
     {
         HoldPlayersAfter = after;
         HoldPlayersUntil = until;
-        Plugin.Log.LogInfo($"[lockstep] players held from f{after + 1}{(until == int.MaxValue ? "" : $" to f{until}")}");
+        _game.Info($"[lockstep] players held from f{after + 1}{(until == int.MaxValue ? "" : $" to f{until}")}");
     }
 
     /// <summary>The hold ends after frame <paramref name="at"/> (inclusive).</summary>
@@ -98,7 +104,7 @@ internal sealed class LockstepEngine
     {
         if (HoldPlayersAfter == int.MaxValue) return;
         HoldPlayersUntil = Math.Max(at, HoldPlayersAfter);
-        Plugin.Log.LogInfo($"[lockstep] players released after f{HoldPlayersUntil}");
+        _game.Info($"[lockstep] players released after f{HoldPlayersUntil}");
     }
 
     public bool PlayersHeld => AppliedFrame > HoldPlayersAfter && AppliedFrame <= HoldPlayersUntil;
@@ -106,14 +112,14 @@ internal sealed class LockstepEngine
     private InputSnapshot[] HeldFrame(InputSnapshot[] ch)
     {
         var held = (InputSnapshot[])ch.Clone();
-        for (int s = 0; s < InputOverride.SlotCount; s++) held[s] = InputSnapshot.Empty;
+        for (int s = 0; s < Channels.Slots; s++) held[s] = InputSnapshot.Empty;
         return held;
     }
 
     /// <summary>Slot <paramref name="slot"/> stops sending input from <paramref name="frame"/> on (same on every peer).</summary>
     public void SetLeaveFrame(int slot, int frame)
     {
-        if (slot <= 0 || slot >= InputOverride.SlotCount) return;
+        if (slot <= 0 || slot >= Channels.Slots) return;
         _leaveFrame[slot] = Math.Min(_leaveFrame[slot], frame);
     }
 
@@ -140,13 +146,13 @@ internal sealed class LockstepEngine
     /// </summary>
     public void AddSlot(int slot, int frame)
     {
-        if (slot <= 0 || slot >= InputOverride.SlotCount) return;
+        if (slot <= 0 || slot >= Channels.Slots) return;
         Occupied[slot] = true;
         _joinFrame[slot] = frame;
         _leaveFrame[slot] = int.MaxValue;
         int d = DelayScheduledAt(frame);
         for (int f = frame; f < frame + d; f++) Slots(f)[slot] = InputSnapshot.Empty;
-        Plugin.Log.LogInfo($"[lockstep] slot {slot} joins at frame {frame} (delay {d})");
+        _game.Info($"[lockstep] slot {slot} joins at frame {frame} (delay {d})");
     }
 
     /// <summary>Every input buffered for <paramref name="from"/> and later (host: brings a joiner up to date).</summary>
@@ -313,43 +319,26 @@ internal sealed class LockstepEngine
         {
             var ch = Slots(f);
             if (startFrame == 0)
-                for (int c = 0; c < InputOverride.ChannelCount; c++) ch[c] = InputSnapshot.Empty;
+                for (int c = 0; c < Channels.Count; c++) ch[c] = InputSnapshot.Empty;
             else ch[localSlot] = InputSnapshot.Empty;
         }
         if (startFrame > 0) _joinFrame[localSlot] = startFrame;
 
-        GameBridge.ResetSlotPlayers();
-        RemapPlayers();
-        InputOverride.ResetHold();
-        InputOverride.SetFrame(startFrame == 0 ? Slots(0) : EmptyFrame(), advance: false);
-        InputOverride.Active = true;
+        _game.Started(startFrame == 0 ? Slots(0) : EmptyFrame());
         Running = true;
-        Plugin.Log.LogInfo($"[lockstep] started at frame {startFrame}: slot {localSlot}, host={isHost}, delay={Delay}, occupied={string.Join(",", occupied)}");
-    }
-
-    /// <summary>Points every lockstep channel at the Rewired player its slot currently drives.</summary>
-    public static void RemapPlayers()
-    {
-        InputOverride.ClearMapping();
-        for (int s = 0; s < InputOverride.SlotCount; s++)
-        {
-            var p = GameBridge.PlayerForSlot(s);
-            if (p != null) InputOverride.MapPlayer(p.id, s);
-        }
-        InputOverride.MapPlayer(ReInput.players.GetSystemPlayer().id, InputOverride.SystemChannel);
+        _game.Info($"[lockstep] started at frame {startFrame}: slot {localSlot}, host={isHost}, delay={Delay}, occupied={string.Join(",", occupied)}");
     }
 
     public void Stop(string reason)
     {
         if (!Running) return;
         Running = false;
-        InputOverride.Active = false;
-        GameClock.Stop();
+        _game.Stopped();
         _frames.Clear();
         _scheduled.Clear();
         _pendingDelays.Clear();
         _delayHistory.Clear();
-        Plugin.Log.LogInfo($"[lockstep] stopped at frame {Frame}: {reason}");
+        _game.Info($"[lockstep] stopped at frame {Frame}: {reason}");
     }
 
     public void Schedule(int frame, Action action)
@@ -361,14 +350,14 @@ internal sealed class LockstepEngine
 
     private static InputSnapshot[] EmptyFrame()
     {
-        var ch = new InputSnapshot[InputOverride.ChannelCount];
+        var ch = new InputSnapshot[Channels.Count];
         for (int c = 0; c < ch.Length; c++) ch[c] = InputSnapshot.Empty;
         return ch;
     }
 
     private InputSnapshot[] Slots(int frame)
     {
-        if (!_frames.TryGetValue(frame, out var ch)) _frames[frame] = ch = new InputSnapshot[InputOverride.ChannelCount];
+        if (!_frames.TryGetValue(frame, out var ch)) _frames[frame] = ch = new InputSnapshot[Channels.Count];
         return ch;
     }
 
@@ -377,10 +366,10 @@ internal sealed class LockstepEngine
     {
         if (!Running || frame < Frame) return;
         var ch = Slots(frame);
-        if (slot >= 0 && slot < InputOverride.SlotCount && frame < _leaveFrame[slot]) ch[slot] = input;
+        if (slot >= 0 && slot < Channels.Slots && frame < _leaveFrame[slot]) ch[slot] = input;
         if (system != null)
         {
-            ch[InputOverride.SystemChannel] = system;
+            ch[Channels.System] = system;
             if (frame > NewestKnownFrame) NewestKnownFrame = frame;
         }
     }
@@ -389,16 +378,16 @@ internal sealed class LockstepEngine
     public void OnRemoteFrame(int frame, InputSnapshot[] channels)
     {
         if (!Running || frame < Frame) return;
-        for (int s = 0; s < InputOverride.SlotCount; s++)
+        for (int s = 0; s < Channels.Slots; s++)
             if (channels[s] != null && InSessionAt(s, frame)) OnRemoteInput(frame, s, channels[s], null);
-        if (channels[InputOverride.SystemChannel] != null) OnRemoteInput(frame, -1, null, channels[InputOverride.SystemChannel]);
+        if (channels[Channels.System] != null) OnRemoteInput(frame, -1, null, channels[Channels.System]);
     }
 
     private List<int> MissingSlots(int frame)
     {
         var missing = new List<int>();
         _frames.TryGetValue(frame, out var ch);
-        for (int s = 0; s < InputOverride.SlotCount; s++)
+        for (int s = 0; s < Channels.Slots; s++)
             if (InSessionAt(s, frame) && (ch == null || ch[s] == null)) missing.Add(s);
         return missing;
     }
@@ -406,9 +395,9 @@ internal sealed class LockstepEngine
     private bool Complete(int frame)
     {
         if (!_frames.TryGetValue(frame, out var ch)) return false;
-        for (int s = 0; s < InputOverride.SlotCount; s++)
+        for (int s = 0; s < Channels.Slots; s++)
             if (InSessionAt(s, frame) && ch[s] == null) return false;
-        return ch[InputOverride.SystemChannel] != null;
+        return ch[Channels.System] != null;
     }
 
     /// <summary>Runs once per Unity frame, right after Rewired's Update.</summary>
@@ -441,41 +430,41 @@ internal sealed class LockstepEngine
                 for (int g = firstUnsent; g <= gapEnd; g++)
                 {
                     var gap = Slots(g);
-                    for (int c = 0; c < InputOverride.ChannelCount; c++)
+                    for (int c = 0; c < Channels.Count; c++)
                         gap[c] ??= InputSnapshot.Empty;
                 }
             }
             // Keep _minCaptureFrame identical on observers too so merging right after a delay decrease stays aligned.
             _minCaptureFrame = newDelay > oldDelay ? Math.Max(firstUnsent, Frame + newDelay) : firstUnsent;
             _delayHistory.Add((firstUnsent, newDelay));
-            Plugin.Log.LogInfo($"[lockstep] f{Frame}: delay {oldDelay} -> {newDelay} (firstUnsent=f{firstUnsent}, minCapture=f{_minCaptureFrame})");
+            _game.Info($"[lockstep] f{Frame}: delay {oldDelay} -> {newDelay} (firstUnsent=f{firstUnsent}, minCapture=f{_minCaptureFrame})");
             try { DelayChanged?.Invoke(Frame, oldDelay, newDelay); }
-            catch (Exception e) { Plugin.Log.LogError($"[lockstep] delay-changed callback failed: {e}"); }
+            catch (Exception e) { _game.Error($"[lockstep] delay-changed callback failed: {e}"); }
         }
 
         // 1. Capture and send local input for a future frame.
         int target = Frame + Delay;
         if (target >= _minCaptureFrame)
         {
-            var local = InputCapture.Capture(GameBridge.PlayerForSlot(LocalSlot), _lastLocal);
+            var local = _game.CaptureLocal(LocalSlot, _lastLocal);
             _lastLocal = local;
             InputSnapshot system = null;
             if (IsHost)
             {
-                system = InputCapture.Capture(ReInput.players.GetSystemPlayer(), _lastSystem);
+                system = _game.CaptureSystem(_lastSystem);
                 _lastSystem = system;
             }
             if (LocalInputFilter != null)
             {
                 local = LocalInputFilter(target, LocalSlot, local);
-                if (system != null) system = LocalInputFilter(target, InputOverride.SystemChannel, system);
+                if (system != null) system = LocalInputFilter(target, Channels.System, system);
             }
             var ch = Slots(target);
             // A slot's first Delay frames are empty input on every PC (AddSlot); a Stage 3 joiner that is still catching
             // up isn't in the session at all, and its own input must not drive its copy of the game either.
             bool localIn = !Observer && InSessionAt(LocalSlot, target) && target >= _joinFrame[LocalSlot] + Delay;
             if (localIn) ch[LocalSlot] = local;
-            if (system != null) ch[InputOverride.SystemChannel] = system;
+            if (system != null) ch[Channels.System] = system;
             if (localIn || system != null) SendInput?.Invoke(target, LocalSlot, local, system);
         }
 
@@ -494,24 +483,20 @@ internal sealed class LockstepEngine
             }
             LastStallMs = (float)sw.Elapsed.TotalMilliseconds;
             if (LastStallMs > MaxStallMs) MaxStallMs = LastStallMs;
-            if (LastStallMs > 100) foreach (int s in waitedFor) WaitedAt[s] = UnityEngine.Time.realtimeSinceStartup;
+            if (LastStallMs > 100) foreach (int s in waitedFor) WaitedAt[s] = _game.RealTime;
         }
         else LastStallMs = 0;
 
         // 3. Apply.
-        InputOverride.SetFrame(Frame > HoldPlayersAfter && Frame <= HoldPlayersUntil ? HeldFrame(_frames[Frame]) : _frames[Frame]);
+        _game.SetInput(Frame > HoldPlayersAfter && Frame <= HoldPlayersUntil ? HeldFrame(_frames[Frame]) : _frames[Frame]);
         AppliedFrame = Frame;
-        GameClock.Tick(Frame);
-        _times[Frame] = UnityEngine.Time.time;
+        // The shared clock advances and random is reseeded from (seed, frame): the same on every PC.
+        _game.BeginFrame(Frame, unchecked(Seed ^ ((Frame + RngFrameOffset) * 486187739)));
+        _times[Frame] = _game.Time;
         _times.Remove(Frame - HistoryFrames);
-        // Reseed every frame: whatever consumed UnityEngine.Random a variable number of times last frame
-        // (async loading, visibility-driven effects) can't carry divergence into this one.
-        DeterministicRandom.InternalSeeding = true;
-        try { UnityEngine.Random.InitState(unchecked(Seed ^ ((Frame + RngFrameOffset) * 486187739))); }
-        finally { DeterministicRandom.InternalSeeding = false; }
         if (_scheduled.Remove(Frame, out var actions))
             foreach (var a in actions)
-                try { a(); } catch (Exception e) { Plugin.Log.LogError($"[lockstep] scheduled action at {Frame} failed: {e}"); }
+                try { a(); } catch (Exception e) { _game.Error($"[lockstep] scheduled action at {Frame} failed: {e}"); }
         FrameApplied?.Invoke(Frame);
         _frames.Remove(Frame - HistoryFrames);
         Frame++;

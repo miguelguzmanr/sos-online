@@ -159,7 +159,7 @@ internal sealed partial class Session
     public readonly byte[] SlotDevice = Enumerable.Repeat((byte)255, InputOverride.SlotCount).ToArray();
     public readonly ulong[] SlotPeer = new ulong[InputOverride.SlotCount];
 
-    public readonly LockstepEngine Engine = new();
+    public readonly LockstepEngine Engine = new(new LockstepGame());
     public readonly StateSync Sync = new();
 
     /// <summary>Optional fixed input delay (frames). 0 = derive from ping.</summary>
@@ -1690,7 +1690,7 @@ internal sealed partial class Session
         if (playerIndex != null)
         {
             Array.Copy(playerIndex, GameBridge.SlotPlayerIndex, GameBridge.SlotPlayerIndex.Length);
-            LockstepEngine.RemapPlayers();
+            LockstepGame.RemapPlayers();
         }
         ControllerRouting.RouteLocalDevicesTo(GameBridge.PlayerForSlot(LocalSlot));
         Engine.Schedule(startFrame, () =>

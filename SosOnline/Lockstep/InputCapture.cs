@@ -135,3 +135,23 @@ internal static class ControllerRouting
         ReInput.players.GetSystemPlayer().controllers.AddController(joy.Cast<Controller>(), false);
     }
 }
+
+internal static partial class ActionTable
+{
+    /// <summary>Reads the game's Rewired actions once Rewired is ready; false until then.</summary>
+    public static bool TryBuild()
+    {
+        if (Ready) return true;
+        if (!ReInput.isReady) return false;
+        var list = new System.Collections.Generic.List<(int id, string name)>();
+        var actions = ReInput.mapping.Actions.ToList();
+        for (int i = 0; i < actions.Count; i++)
+        {
+            var a = actions[i];
+            list.Add((a.id, a.name));
+        }
+        Set(list);
+        Plugin.Log.LogInfo($"[input] {Ids.Length} Rewired actions, hash {Hash:X8}: {string.Join(", ", Names)}");
+        return true;
+    }
+}

@@ -13,9 +13,9 @@ namespace SosOnline.Lockstep;
 /// </summary>
 internal static class InputOverride
 {
-    public const int SlotCount = 3;
-    public const int SystemChannel = SlotCount;
-    public const int ChannelCount = SlotCount + 1;
+    public const int SlotCount = Channels.Slots;
+    public const int SystemChannel = Channels.System;
+    public const int ChannelCount = Channels.Count;
 
     /// <summary>True while the lockstep simulation drives input.</summary>
     public static bool Active;

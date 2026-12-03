@@ -16,6 +16,9 @@
     <Compile Include="..\SosOnline\Net\JoinTracker.cs" Link="Plugin\JoinTracker.cs" />
     <Compile Include="..\SosOnline\Net\GuestJoin.cs" Link="Plugin\GuestJoin.cs" />
     <Compile Include="..\SosOnline\Net\BarrierReports.cs" Link="Plugin\BarrierReports.cs" />
+    <Compile Include="..\SosOnline\Lockstep\LockstepEngine.cs" Link="Plugin\LockstepEngine.cs" />
+    <Compile Include="..\SosOnline\Lockstep\ILockstepGame.cs" Link="Plugin\ILockstepGame.cs" />
+    <Compile Include="..\SosOnline\Lockstep\InputState.cs" Link="Plugin\InputState.cs" />
   </ItemGroup>
 
   <ItemGroup>
