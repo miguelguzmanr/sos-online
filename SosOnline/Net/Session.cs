@@ -200,8 +200,9 @@ internal sealed partial class Session
     }
 
     /// <summary>
-    /// The session's rules after its DLC set, in every message that starts lockstep on a PC (Start, DropIn,
-    /// DropInReload, CatchUp). The host's own settings while it isn't running yet, else the session's.
+    /// The session's rules after its DLC set, in every message that starts lockstep on a PC (Start, DropIn, CatchUp).
+    /// The host's own settings while it isn't running yet, else the session's. Not in DropInReload: the PCs it
+    /// goes to are already running and get every change as a scheduled event, on its frame.
     /// </summary>
     /// <param name="at">A joiner's first frame: the values on it, with the host's changes already scheduled up to it.</param>
     private void WriteRules(BinaryWriter w, int at = -1)
@@ -1333,7 +1334,6 @@ internal sealed partial class Session
                 double timeBase = r.ReadDouble();
                 bool areaReturn = r.ReadBoolean();
                 var dlc = ReadDlc(r);
-                ReadRules(r);
                 if (!Engine.Running) break;
                 Engine.ReleasePlayers(at);
                 foreach (int s in slots) Engine.AddSlot(s, at);
@@ -2807,7 +2807,6 @@ internal sealed partial class Session
             w.Write(timeBase);
             w.Write(areaReturn);
             WriteDlc(w, dlc);
-            WriteRules(w);
             Send(peer.Id, ms, true);
         }
 

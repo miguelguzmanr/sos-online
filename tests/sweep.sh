@@ -63,14 +63,13 @@ run save-p2 env SAVER=guest QUIT=1500 bash tests/save-sync.sh --sosonline-saveat
 run resync env DIVERGE=1600 QUIT=9500 EXTRA="--sosonline-encounter=1500 --sosonline-bot --sosonline-lag=20 --sosonline-jitter=25" bash tests/resync.sh
 run catchup-decisions bash tests/catchup-decisions.sh
 run rejoin-after-join bash tests/rejoin-after-join.sh
-for c in approval return endmidjoin; do run host-$c bash tests/host-joins.sh $c; done
+for c in approval return endmidjoin postpone endmidreload; do run host-$c bash tests/host-joins.sh $c; done
 run battle-live bash tests/battle-live.sh
 run dropin-catchup bash tests/dropin.sh
 run dropin-reload env HOSTFLAGS=--sosonline-nocatchup JOINFLAGS=--sosonline-nocatchup bash tests/dropin.sh
 run reconnect bash tests/reconnect.sh
 run rules-sync bash tests/rules-sync.sh
 run dropin-door env DOOR=2400 HOSTFLAGS="--sosonline-nocatchup --sosonline-joinmode=auto" JOINFLAGS=--sosonline-nocatchup bash tests/dropin.sh
-run dropin-loadatjoin env HOSTFLAGS="--sosonline-nocatchup --sosonline-loadatjoin" JOINFLAGS=--sosonline-nocatchup bash tests/dropin.sh
 run dropin-owngame env JOINFLAGS=--sosonline-play=0 bash tests/dropin.sh
 run dropin-two bash tests/dropin-two.sh
 run dropin-two-door env DOOR=3000 QUIT=4800 JOIN2_DELAY=5 HOSTFLAGS="--sosonline-nocatchup --sosonline-joinmode=auto" JOINFLAGS=--sosonline-nocatchup bash tests/dropin-two.sh

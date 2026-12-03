@@ -55,6 +55,9 @@ internal sealed partial class Session
     /// <summary>Host: a joiner is replaying its catch-up now.</summary>
     public bool JoinerReplaying => _peers.Values.Any(Replaying);
 
+    /// <summary>Host: someone joins by a reload in place or a return to the area start under way (tests).</summary>
+    public bool JoinerInReload => IsHost && Joins.InReload.Any();
+
     // ---------------------------------------------------------------- actions
 
     /// <summary>

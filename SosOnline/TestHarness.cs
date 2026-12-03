@@ -64,6 +64,7 @@ namespace SosOnline;
 ///   --sosonline-teamtimingat=F:MODE  the host changes Team Timing to MODE on frame F, as from its pause screen
 ///   --sosonline-oncatchup=N:ACTION,…  host: N frames after a joiner starts replaying its catch-up, ACTION
 ///                                 (teamtiming:MODE, teambonus:0|1, turncmd:1|2, end:1), as from its pause screen
+///   --sosonline-onreload=N:ACTION,…   host: the same, N frames after a joiner is picked for a reload in place
 ///   --sosonline-joinmode=M        the host's Join Mode: ask, auto or catchup (test runs default to catchup)
 ///   --sosonline-pauseopen=F,...   open this PC's own pause screen on frame F and log its entries
 ///   --sosonline-totitle=F         the game's open pause menu chooses Return to title on frame F (every instance)
@@ -1392,25 +1393,36 @@ internal static class TestHarness
     /// <summary>Frame a joiner's catch-up replay started on (host), or -1 while none is replaying.</summary>
     private static int _replayStart = -1;
 
+    /// <summary>Frame a joiner was picked for a reload in place on (host), or -1 while none is.</summary>
+    private static int _reloadStart = -1;
+
     /// <summary>
     /// --sosonline-oncatchup=N:ACTION,…: on the host, N frames after a joiner starts replaying its catch-up, a host
     /// decision as from its pause screen: teamtiming:MODE, teambonus:0|1, turncmd:1|2, or end:1 (End Co-op). Hits the window between the
     /// catch-up going out and the merge, which a fixed frame can't.
     /// </summary>
+    /// <remarks>--sosonline-onreload=N:ACTION,…: the same, N frames after the host picked a joiner for a reload in
+    /// place (or a return to the area start): the window between the announcement and the joiner playing.</remarks>
     private static void OnCatchUpActions(Session session, int frame)
     {
-        if (!Args.TryGetValue("oncatchup", out var list) || !session.IsHost) return;
-        if (!session.JoinerReplaying) { _replayStart = -1; return; }
-        if (_replayStart < 0)
+        HostActionsDuring("oncatchup", session, frame, session.JoinerReplaying, "a joiner started replaying", ref _replayStart);
+        HostActionsDuring("onreload", session, frame, session.JoinerInReload, "a joiner was picked for a reload", ref _reloadStart);
+    }
+
+    private static void HostActionsDuring(string arg, Session session, int frame, bool active, string started, ref int start)
+    {
+        if (!Args.TryGetValue(arg, out var list) || !session.IsHost) return;
+        if (!active) { start = -1; return; }
+        if (start < 0)
         {
-            _replayStart = frame;
-            Plugin.Log.LogInfo($"[test] f{frame} a joiner started replaying");
+            start = frame;
+            Plugin.Log.LogInfo($"[test] f{frame} {started}");
         }
         foreach (var item in list.Split(','))
         {
             var parts = item.Split(':');
-            if (parts.Length != 3 || !int.TryParse(parts[0], out int n) || frame - _replayStart != n) continue;
-            Plugin.Log.LogInfo($"[test] f{frame} oncatchup {parts[1]} {parts[2]}");
+            if (parts.Length != 3 || !int.TryParse(parts[0], out int n) || frame - start != n) continue;
+            Plugin.Log.LogInfo($"[test] f{frame} {arg} {parts[1]} {parts[2]}");
             switch (parts[1])
             {
                 case "teamtiming" when Enum.TryParse<Lockstep.TeamTiming.Modes>(parts[2], true, out var mode):
@@ -1426,7 +1438,7 @@ internal static class TestHarness
                     session.EndSessionScheduled("the host ended it");
                     break;
                 default:
-                    Plugin.Log.LogWarning($"[test] oncatchup: can't read {item}");
+                    Plugin.Log.LogWarning($"[test] {arg}: can't read {item}");
                     break;
             }
         }
