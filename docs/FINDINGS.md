@@ -4,6 +4,35 @@ What was found while building the mod: causes, fixes and measurements, numbered 
 
 *Sections 1–11 from 2026-11-15, §12 and §13 from 2026-11-16, §14 (the spike results) from 2026-11-15.*
 
+**Index** (one line per section; the numbers don't change)
+
+- §1 Window tiling: the test helpers place two instances side by side (host at x=0, guest at x=656); no change needed.
+- §2 Battle drift: the battle-start dash advanced by each PC's own `smoothDeltaTime`, so it landed a frame apart; fixed with a shared game clock and fixed 1/60 s step.
+- §3 Level load on the join frame: a reload over a running load discarded the held load; now every PC checks `LoadingLevel || InBattle` on the join frame and the join is postponed (`DropInAbort`) and restarted.
+- §4 Joining from inside your own game: works (the joiner's game is replaced in place or caught up); only the same save and area was tested.
+- §5 Stage 3 catch-up: the joiner loads the area-entry autosave and replays the host's logged inputs (`AreaLog`) faster than real time, then merges; the section holds the flow, messages, time budget and fallbacks to Stage 2.
+- §6 Catch-up screen: a progress screen drawn with the game's own UI art on the mod's overlay canvas, outside the game's UI hierarchy.
+- §7 Pause and menus online: a pause is the same on every PC (the pausing player is the UI player); a banner shows who has what open, and Options opened by a guest desynced the menus (fixed).
+- §8 Local pause screen: in free gameplay the pause opens on the player's own PC only, with its inputs replaced by neutral ones before sending, so the shared game keeps running.
+- §9 Stage 1: Open to Friends starts co-op from a solo game when a friend connects and goes back to solo when the last guest leaves; also re-sync on desync, characters, Steam invites while playing.
+- §10 First Steam sessions: saving ended co-op (popup handler never removed), drop-in loops (facing in the party hash, backoff), slow-ping input delay, battle and save splits, turns; each fixed in the section.
+- §11 Battles and saves under lag: random turn picks, cast times and clocks outside the deterministic wrappers split battles with lag, and the save question closed only on the answering PC; wrapped, shared and synced.
+- §12 After the first release: ending co-op re-opened it (`CloseAfterEnd`) and characters stood still after a leave (devices not returned); plus popup widths, text, Assign Players and camping.
+- §13 Battle determinism and re-sync by replay: spawn tracing, spell lock types rolled outside the wrappers (Bosslug split), summon slots, session clock, and re-sync by replay mid-battle; logic clipping found as a remaining cause, not fixed.
+- Tools added (unnumbered, after §13): a table of the early test scripts and probe flags.
+- §14 Drop-in spikes: state log, reload in place and replay speed passed; save vs live state passed only once the shared game clock removed the one-frame battle drift.
+- §15 Complete RNG audit: a binary scan of `GameAssembly.dll` found about 85 gameplay callers of `UnityEngine.Random` not wrapped in `DeterministicRandom`; wrapped, with `--sosonline-rngprobe` and caller expansion.
+- §16 Steam rejoin pause loop: a reload kept `PauseManager` paused and modal screens open, so every sync check failed at once; `ClearMenusAndPause` now runs on every reload and re-sync wait.
+- §17 Playtest of 2026-11-25: a regraded block built a new pooled `TeamQTEResult` and crashed natively (now edited in place); lost log zips and DLC differing per PC were also fixed.
+- §18 Game time ran during the load barrier: each PC held the load a different number of frames while game time ran, splitting NPCs; time now stands still (0.0001 s step) while a load is held.
+- §19 Join from Steam with the game closed: the invite popup was removed by the title screen's load and never answered; a join now asks only in the player's own game, otherwise waits for the title screen.
+- §20 Drop-in mid-room undid the room's puzzle: the save doesn't hold a room's own state, so drop-ins and rejoins by reload now happen only at an area entry (Return to Area Start lets a friend in at once).
+- §21 Game time ran while a level loaded, before the barrier: scenes load 20 to 40 frames earlier on each PC; time is now held (scale 0) from the scene load, not from the end of the load.
+- §22 Level ups: the game confirms with the first player and the `LevelUp` scene loaded a frame apart; time stands still from the fade, `DoLevelUp` starts on a host-picked frame, and the character's owner picks the bonus.
+- §23 A level loaded during play (the golem's throw) activated on a different frame per PC because it bypasses the load barrier; the throw's loader steps are now synchronized.
+- §24 Blocks online: look-ahead judged only the blocking character's player and consumed presses before the game showed a pose; every counting player is now judged from their own presses and a counted block plays the game's block.
+- §25 A catch-up replay gave the first battle turn to another player: the persistent `EncounterPlayersManager` order isn't in the save; the host now sends it with the catch-up (protocol 24) and a reload resets it, and `ClearBattleLeftovers` closes a stale battle menu.
+- §26 First Steam playtest of 2026-12-02: loads that need game time to end never ended with time held (a load past 600 frames now lets time run, `GameClock.WatchLoad`), and automatic Input Delay counted one trip for two guests (now two).
 
 ## 1. Window tiling: works, no change
 
@@ -455,7 +484,7 @@ Fix: `ReserveSummonSlot`, `DoPermanentSlotReservation`, `GetEnemyPrefabsToSummon
 
 ## 14. Drop-in spikes: results (2026-11-15)
 
-The spikes that gated Stages 2 and 3; their instructions are in [PLAN.md](PLAN.md#appendix-spike-instructions).
+The spikes that gated Stages 2 and 3; their instructions are in [HISTORY.md](HISTORY.md#from-planmd-done-parts).
 
 ### Prerequisite — state log (2026-11-15): pass
 

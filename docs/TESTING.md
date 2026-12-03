@@ -39,6 +39,8 @@ dotnet test SosOnline.Tests
 | `tests/sweep.sh` | Every test above that checks the session, one after another (about an hour), plus leaving, ending, Assign Players, camping and the title-screen menus: the check before a release. Results and logs per test in `BepInEx/SosOnline/sweep`. |
 | `tests/yeet.sh` | A level loaded during play: from `SAVE` (an autosave next to the Evermist Island golems) both PCs start the golem's throw at `YEET`; prints the additive barrier's steps and compares the snapshots. `DIVERGE=F` makes the guest rejoin by replay across it. |
 | `tests/spike-b.sh` | Records a run, replays it from the area entry autosave, compares every frame. |
+| `tests/three-player-battle.sh`, `-combos.sh`, `-menus.sh`, `-fishing.sh`, `-endgame.sh`; `tests/rejoin-paused.sh` | Three-player runs from the save fixtures in `tests/saves/` (battle, combos, menus and camping, fishing, the endgame world map; a rejoin while paused). Not in the sweep; `tests/saves/README.md` says which fixture each uses. |
+| `tests/readme-shots.sh` | Retakes the README screenshots (crops with `tests/crop-shot.py`). |
 
 Battle flags: `--sosonline-encounter=F` starts the nearest encounter on lockstep frame F (every peer). `--sosonline-bot` confirms menus and presses timed hits `--sosonline-botoffset` frames after the impact it sees; `--sosonline-bot=menu` only confirms menus. `--sosonline-botblock=N` blocks N frames after the block window opens on this PC (the window opens about 90 frames before the hit). `--sosonline-trace` logs the combat timing calls, and `--sosonline-nocomp` disables client-side timing.
 

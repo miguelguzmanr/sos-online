@@ -103,7 +103,7 @@ You need Sea of Stars on Steam (Windows) and `SosOnline-<version>.zip` from the 
 <details>
 <summary>Updates</summary>
 
-The bottom-left corner of the title screen shows the mod's version, e.g. *sos-online 0.73*, and shows *(\<version\> available)* when there's a newer release. Nothing is downloaded until you ask:
+The bottom-left corner of the title screen shows the mod's version, e.g. *sos-online 1.25.0*, and shows *(\<version\> available)* when there's a newer release. Nothing is downloaded until you ask:
 
 1. Title screen → **Online** → **Options** → **Help** → **Check for Updates** → **Install**. The update is installed only if its signature matches.
 2. **Restart** (through Steam), or **Later**: it runs from the next start.

@@ -11,7 +11,8 @@ Guidance for Claude Code (and any developer) working in this repository. The REA
    - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the mod works, in full (lockstep pieces, timing, drop-in, battle turns, menus, updates, player-facing behaviour, logs). Read the section for what you change.
    - [docs/TESTING.md](docs/TESTING.md): every test script and test flag, background runs, the Steam checklist.
    - [docs/FINDINGS.md](docs/FINDINGS.md): causes and fixes found so far, in detail (numbered sections; other docs cite them as "findings §N"). New findings get the next number.
-   - [docs/PLAN.md](docs/PLAN.md): the drop-in / drop-out plan, its stages, progress and risks, with the spike instructions as an appendix.
+   - [docs/PLAN.md](docs/PLAN.md): the drop-in / drop-out plan: its stages, progress and risks.
+   - [docs/HISTORY.md](docs/HISTORY.md): older STATUS entries and the finished parts of the plan (spike instructions). Read only when you need the background.
    - [docs/messages.csv](docs/messages.csv): every player-facing string, with where it shows, its length and its source line.
 3. Before ending a session with meaningful changes, update STATUS.md (state, what changed, open items). Don't add handoff files to the repo; a handoff for a fresh chat goes through the `handoff` skill (see *Long sessions*).
 
@@ -32,7 +33,7 @@ SosOnline/          plugin source (net6.0, references the game's BepInEx interop
   UI/               native menus, localization bridge, toasts, debug panel
   Update/           manual updates from signed GitHub releases
 SosOnline.Tests/    unit tests (xUnit) of modules that use no game types: dotnet test SosOnline.Tests
-tests/              two-instance test scripts and input scripts
+tests/              multi-instance test scripts (sweep.sh runs them all), input scripts, save fixtures
 tools/install-to-game.ps1   build and install into your own game folder (installs BepInEx first if missing)
 tools/make-release-zip.ps1  build the signed zip players install, in dist/ (nothing uploaded)
 tools/publish-release.ps1   push main and create the GitHub release (runs make-release-zip.ps1)
