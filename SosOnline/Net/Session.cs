@@ -82,6 +82,8 @@ internal sealed partial class Session
             current: () => new InputDelayEvent(Engine.Delay));
         _events.Handle<TurnCommandEvent>((f, e) => BattleTurns.Apply(e.Command, f));
         _events.Handle<AssignCharacterEvent>((f, e) => GameBridge.AssignCharacter(e.Slot, e.Character));
+        _events.Handle<SoloTimingEvent>((f, e) => TeamTiming.ApplySolo(e.Mask, f),
+            current: () => new SoloTimingEvent(TeamTiming.SoloMask), atEntry: e => TeamTiming.SetSolo(e.Mask));
         _area = new AreaLog(_events);
     }
 
@@ -210,23 +212,26 @@ internal sealed partial class Session
             int applied = Engine.AppliedFrame;
             w.Write(_events.ValueAt(new TeamTimingEvent((byte)TeamTiming.Mode), applied, Math.Max(at, applied)).Mode);
             w.Write(_events.ValueAt(new TeamBonusEvent(TeamTiming.Bonus), applied, Math.Max(at, applied)).On);
+            w.Write(_events.ValueAt(new SoloTimingEvent(TeamTiming.SoloMask), applied, Math.Max(at, applied)).Mask);
         }
         else
         {
             w.Write((byte)Settings.TeamTiming);
             w.Write(Settings.TeamBonus);
+            w.Write(SoloWanted());
         }
     }
 
-    private readonly record struct Rules(bool OwnTurns, TeamTiming.Modes Timing, bool Bonus)
+    private readonly record struct Rules(bool OwnTurns, TeamTiming.Modes Timing, bool Bonus, byte Solo)
     {
-        public static Rules Read(BinaryReader r) => new(r.ReadBoolean(), (TeamTiming.Modes)r.ReadByte(), r.ReadBoolean());
+        public static Rules Read(BinaryReader r) => new(r.ReadBoolean(), (TeamTiming.Modes)r.ReadByte(), r.ReadBoolean(), r.ReadByte());
 
         public void Apply()
         {
             BattleTurns.SetRule(OwnTurns);
             TeamTiming.SetRule(Timing);
             TeamTiming.SetBonus(Bonus);
+            TeamTiming.SetSolo(Solo);
         }
     }
 
@@ -781,6 +786,7 @@ internal sealed partial class Session
         _lastUpdate = now;
         if (!Pump()) return;
         SendHostSettings();
+        UpdateSoloTiming();
         EndIfBackAtTitle();
 
         if (_leaveAt >= 0 && now >= _leaveAt)
@@ -1114,6 +1120,9 @@ internal sealed partial class Session
                 OnPauseStatus(slot, paused);
                 break;
             }
+            case Msg.SoloTiming:
+                if (peer != null) OnSoloTiming(peer, r.ReadBoolean());
+                break;
             case Msg.DeviceKind:
             {
                 int slot = r.ReadByte();
@@ -1625,6 +1634,7 @@ internal sealed partial class Session
         {
             TeamTiming.SetRule(Settings.TeamTiming);
             TeamTiming.SetBonus(Settings.TeamBonus);
+            TeamTiming.SetSolo(SoloWanted());
         }
         BattleTurns.Reset();
         TeamTiming.Reset();
@@ -1724,6 +1734,7 @@ internal sealed partial class Session
         BattleTurns.SetRule(false);
         TeamTiming.SetRule(TeamTiming.Modes.Original);
         TeamTiming.SetBonus(false);
+        TeamTiming.SetSolo(0);
         TeamTiming.Reset();
         TimingCompensation.Reset();
         LevelUps.Reset();

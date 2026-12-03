@@ -130,6 +130,7 @@ internal static class TimingCompensation
         // stretch is needed on AfterWindow: waiting AfterWindow from impact + Delay already advances past impact.Time +
         // AfterWindow, so Grade's look-ahead (up to MaxPeekFrame) sees every press made in the after-hit window without
         // doubling the hang on misses.
+        _grading = impact;
         Engine.Schedule(impact.Frame + Engine.Delay, () =>
         {
             _reentrant = true;
@@ -153,6 +154,21 @@ internal static class TimingCompensation
         });
         DeferredAttacks++;
         return false;
+    }
+
+    /// <summary>The last timed hit deferred for grading (its panel rows are drawn when it's graded, Delay frames later).</summary>
+    private static Impact _grading;
+
+    /// <summary>
+    /// The grade of <paramref name="p"/>'s real presses for the hit being graded now (null: none is). The timed-hit
+    /// panel shows it for a press Solo Timing hid from the game.
+    /// </summary>
+    internal static EQTEResult? PanelGrade(Player p)
+    {
+        if (_grading == null || p == null || Engine.AppliedFrame - _grading.Frame > Engine.Delay + 60) return null;
+        int channel = InputOverride.ChannelOf(p);
+        if (channel < 0 || channel >= InputOverride.SlotCount) return null;
+        try { return Grade(channel, _grading, out _); } catch { return null; }
     }
 
     private sealed class Impact
@@ -382,6 +398,7 @@ internal static class TimingCompensation
         catch (Exception e) { Plugin.Log.LogError($"[timing] team timing (block) failed: {e}"); }
         if (!Active)
         {
+            TeamTiming.NoteBlockVerdicts(__result);
             if (allowed != null) Limit(__result, allowed, "block");
             try
             {
@@ -404,7 +421,9 @@ internal static class TimingCompensation
             var players = new List<Rewired.Player>();
             for (int slot = 0; slot < InputOverride.SlotCount; slot++)
             {
-                if (allowed != null ? !allowed.Contains(slot) : !Game.GameBridge.IsPlaying(slot)) continue;
+                // With Team Timing, every playing player is judged too: a party-wide attack gives each character its own
+                // player's verdict (TeamTiming.ForTarget); this character's result is limited below.
+                if (!Game.GameBridge.IsPlaying(slot) && (allowed == null || !allowed.Contains(slot))) continue;
                 var p = Game.GameBridge.CoopPlayer(slot)?.Player;
                 if (p != null && InputOverride.ChannelOf(p) >= 0) players.Add(p);
             }
@@ -478,7 +497,8 @@ internal static class TimingCompensation
                         _consumedBlockOrigin[channel] = tOrigin;
                     Engine.Consume(usedFrame, channel, interact);
                     UI.TimingMeter.Press(UI.TimingMeter.NumberOf(player), origin);
-                    inFlight = true;
+                    // Only a press that counts for this character starts its block pose.
+                    if (allowed == null || allowed.Contains(Game.GameBridge.SlotOf(player))) inFlight = true;
                 }
                 if (success == gameSaid)
                 {
@@ -504,7 +524,7 @@ internal static class TimingCompensation
         }
         finally
         {
-            try { if (allowed != null) Limit(__result, allowed, "block"); }
+            try { TeamTiming.NoteBlockVerdicts(__result); if (allowed != null) Limit(__result, allowed, "block"); }
             catch (Exception e) { Plugin.Log.LogError($"[timing] team timing (block) failed: {e}"); }
             try
             {
@@ -515,7 +535,8 @@ internal static class TimingCompensation
                     int number = UI.TimingMeter.NumberOf(player);
                     if (number <= 0) continue;
                     grades.RemoveAll(g => g.Number == number);
-                    grades.Add(new UI.TimingMeter.Grade(number, success, allowed == null || allowed.Contains(Game.GameBridge.SlotOf(player))));
+                    int slot = Game.GameBridge.SlotOf(player);
+                    grades.Add(new UI.TimingMeter.Grade(number, success, TeamTiming.BlockCounts(slot, allowed)));
                 }
                 UI.TimingMeter.Report(UI.TimingMeter.Kind.Block, Engine.AppliedFrame, meterWindow, 0, grades, poseSkipped);
             }

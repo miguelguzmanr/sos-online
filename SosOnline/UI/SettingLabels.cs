@@ -10,7 +10,7 @@ internal static class SettingLabels
 {
     public const string OpenOnStart = "Open on Start", Rejoin = "Rejoin", BattleTurns = "Battle Turns",
         TeamTiming = "Team Timing", TeamBonus = "Team Bonus", InputDelay = "Input Delay", StatusBar = "Status Bar",
-        TimingMeter = "Timing Meter";
+        TimingMeter = "Timing Meter", SoloTiming = "Solo Timing";
 
     public static string OnOff(bool on) => on ? "On" : "Off";
 
@@ -77,6 +77,7 @@ internal static class SettingLabels
         InputDelay => "Auto: follows the ping.\nLow: 35ms. Medium: 85ms. High: 135ms.",
         StatusBar => "On: the players at the top left during play.\nOff: hidden during play.\nAdvanced: also shows ping and sync details.",
         TimingMeter => "On: a meter shows how early or late each timed press was.\nIt's only visual: timing doesn't change.\nOff: no meter.",
+        SoloTiming => "On: in battle, your character reacts only to your own presses.\nOff: it also reacts to other players' presses, as in the game.\nChanges apply from the next battle.",
         CheckForUpdates => "Look for a newer version of the mod",
         SendLogs => "Send your recent logs to the host,\nto help find a problem",
         AskForLogs => "Ask friends to send you their logs",

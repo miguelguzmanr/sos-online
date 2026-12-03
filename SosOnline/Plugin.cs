@@ -70,7 +70,7 @@ public sealed class Plugin : BasePlugin
 /// <summary>The player's settings (BepInEx/config/sosonline.coop.cfg).</summary>
 internal static class Settings
 {
-    private static BepInEx.Configuration.ConfigEntry<bool> _openOnStart, _ownTurns, _advancedStatus, _timingMeter, _teamBonus;
+    private static BepInEx.Configuration.ConfigEntry<bool> _openOnStart, _ownTurns, _advancedStatus, _timingMeter, _teamBonus, _soloTiming;
     private static BepInEx.Configuration.ConfigEntry<string> _rejoin, _statusBar, _teamTiming;
 
     public static void Bind(BepInEx.Configuration.ConfigFile config)
@@ -99,6 +99,8 @@ internal static class Settings
         if (_advancedStatus.Value) { _statusBar.Value = nameof(StatusBars.Advanced); _advancedStatus.Value = false; }
         _timingMeter = config.Bind("Display", "TimingMeter", false,
             "After every timed hit and block, show how early or late each player pressed (this PC only).");
+        _soloTiming = config.Bind("Display", "SoloTiming", false,
+            "In battle, your character reacts only to your own presses (every PC learns it; from the next battle).");
     }
 
     /// <summary>This PC: the timing meter after every timed hit and block (<see cref="UI.TimingMeter"/>).</summary>
@@ -106,6 +108,13 @@ internal static class Settings
     {
         get => TestHarness.TryArg("timingmeter", out _) || (_timingMeter?.Value ?? false);
         set { if (_timingMeter != null) _timingMeter.Value = value; }
+    }
+
+    /// <summary>This player: their character reacts only to their own presses in battle (synced, <see cref="Net.Session"/>).</summary>
+    public static bool SoloTiming
+    {
+        get => TestHarness.TryArg("solotiming", out var v) ? v != "0" : _soloTiming?.Value ?? false;
+        set { if (_soloTiming != null) _soloTiming.Value = value; }
     }
 
     /// <summary>Host setting: "Your character, your turn" in battles (fixed for a session when it starts).</summary>

@@ -33,6 +33,7 @@ What was found while building the mod: causes, fixes and measurements, numbered 
 - §24 Blocks online: look-ahead judged only the blocking character's player and consumed presses before the game showed a pose; every counting player is now judged from their own presses and a counted block plays the game's block.
 - §25 A catch-up replay gave the first battle turn to another player: the persistent `EncounterPlayersManager` order isn't in the save; the host now sends it with the catch-up (protocol 24) and a reload resets it, and `ClearBattleLeftovers` closes a stale battle menu.
 - §26 First Steam playtest of 2026-12-02: loads that need game time to end never ended with time held (a load past 600 frames now lets time run, `GameClock.WatchLoad`), and automatic Input Delay counted one trip for two guests (now two).
+- §27 One player's block protected the whole party: the game gives one block result to every character hit; now each gets its own player's.
 
 ## 1. Window tiling: works, no change
 
@@ -773,3 +774,13 @@ A second, smaller one: a re-syncing guest kept its co-op players through the rel
 **Fix.** `Session.AutoDelay` counts that path with two or more guests: the two longest round trips halved, plus a frame, plus the usual 15 ms of headroom. 32 ms of ping now gives 4 frames.
 
 **Tested** (hidden, three players, `--sosonline-lag=8 --sosonline-jitter=2`, about 32–48 ms of ping): at 2 frames 58.8 fps (a 411 ms stall); with the new automatic delay, 5 frames, 59.9 fps. Loopback has less jitter than Steam, so the 50 fps of the playtest wasn't reproduced: the next Steam session confirms it.
+
+## 27. One player's block protected the whole party (`2026-12-03`)
+
+**Seen** in the 2026-12-02 playtest, Team Timing Hits Only with Team Bonus on: on an attack aimed at the whole party, P1's block gave all three characters 0 damage (f29630), and P2's miss gave all three full damage although P3 pressed in time (f101386).
+
+**Cause** (probe, a DrillBat attack in the test battle): the game asks one character for the block result (`PlayerCombatActor.GetBlockResult`, Valere's) and gives that one `TeamQTEResult` to every character it hits (`HitData.SetQTEResult`, then each target's `CombatDamage.PrepareData` and `HitHP`). The mod limited it to the asked character's player, so that player's press decided for everyone. The game copies the result by value into each damage calculation, so an object can't be told apart afterwards; its QTE id survives the copy. Separately, one press runs one `SinglePlayerPlusBlock.DoBlock`, which braces every character hit, whoever pressed. At the block phase the game calls `BeginBlockForTarget` once per character and player.
+
+**Fix:** every player's press is judged, and each character gets a copy of the result limited to its own player (findings index and docs/ARCHITECTURE.md, *Team Timing*); `DoBlock` braces only the characters that react to this frame's pressers.
+
+**Tested** (hidden, two players, the host's bot never presses, the friend's presses for everyone, Hits Only, Team Bonus on): Valere 21 damage (no block), Zale 11 (blocked, bonus 1 to 2 successes), Garl 14 (nobody plays him: the friend's press, no bonus); only Zale and Garl braced; 134 battle snapshots, 0 mismatches. Not yet: three players, two presses on one party-wide attack, Steam.

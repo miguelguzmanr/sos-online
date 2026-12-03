@@ -40,6 +40,11 @@ internal static class TeamTiming
     /// <summary>The Team Bonus rule of the battle running now: <see cref="Bonus"/> as it was when the battle started.</summary>
     public static bool BonusBattle { get; private set; }
 
+    /// <summary>Which players have Solo Timing on (bit N for slot N): their characters react only to their own presses.</summary>
+    public static byte SoloMask { get; private set; }
+    /// <summary>The Solo Timing of the battle running now: <see cref="SoloMask"/> as it was when the battle started.</summary>
+    public static byte SoloBattle { get; private set; }
+
     private static Session S => Session.Instance;
     private static bool Running => S.Engine.Running;
     private static int Frame => Running ? S.Engine.AppliedFrame : -1;
@@ -69,6 +74,22 @@ internal static class TeamTiming
         if (!GameBridge.InBattle) BonusBattle = on;
     }
 
+    public static void SetSolo(byte mask)
+    {
+        if (SoloMask != mask) Plugin.Log.LogInfo($"[teamtiming] solo timing {SoloText(mask)}");
+        SoloMask = mask;
+        if (!GameBridge.InBattle) SoloBattle = mask;
+    }
+
+    private static string SoloText(byte mask) => mask == 0 ? "nobody" : string.Join(",", Enumerable.Range(0, 8).Where(s => (mask >> s & 1) != 0).Select(s => $"P{s + 1}"));
+
+    /// <summary>On the scheduled frame on every PC (a scheduled event, <c>SoloTimingEvent</c>): a player changed Solo Timing.</summary>
+    public static void ApplySolo(byte mask, int frame)
+    {
+        SetSolo(mask);
+        Plugin.Log.LogInfo($"[teamtiming] f{frame} solo timing now {SoloText(mask)}{(GameBridge.InBattle ? " (from the next battle)" : "")}");
+    }
+
     public static void Reset()
     {
         PassedIn.Clear();
@@ -78,6 +99,7 @@ internal static class TeamTiming
         _loggedBoost.Clear();
         Battle = Mode;
         BonusBattle = Bonus;
+        SoloBattle = SoloMask;
     }
 
     /// <summary>On the scheduled frame on every PC (a scheduled event, <c>TeamTimingEvent</c>): the host changed the setting during co-op.</summary>
@@ -108,9 +130,19 @@ internal static class TeamTiming
         Patch(harmony, typeof(TimedBlockHandler), nameof(TimedBlockHandler.IUpdatableUpdate), nameof(BlockUpdatePostfix), false);
         Patch(harmony, typeof(SinglePlayerPlusBlock), nameof(SinglePlayerPlusBlock.IUpdatableUpdate), nameof(SppBlockUpdatePrefix), true);
         Patch(harmony, typeof(SinglePlayerPlusBlock), nameof(SinglePlayerPlusBlock.IUpdatableUpdate), nameof(BlockUpdatePostfix), false);
+        Patch(harmony, typeof(TimedHitPlayerUI), nameof(TimedHitPlayerUI.AddResult), nameof(PanelRowPrefix), true);
         Patch(harmony, typeof(TimedHitPlayerUI), nameof(TimedHitPlayerUI.AddResult), nameof(PanelRowPostfix), false);
         Patch(harmony, typeof(TimedHitUI), nameof(TimedHitUI.ClearUIs), nameof(PanelClearPostfix), false);
         Patch(harmony, typeof(TeamQTEResult), nameof(TeamQTEResult.GetSuccessCount), nameof(SuccessCountPostfix), false);
+        Patch(harmony, typeof(AbstractTimedAttackHandler), nameof(AbstractTimedAttackHandler.IUpdatableUpdate), nameof(AttackUpdatePrefix), true);
+        Patch(harmony, typeof(AbstractTimedAttackHandler), nameof(AbstractTimedAttackHandler.IUpdatableUpdate), nameof(BlockUpdatePostfix), false);
+        Patch(harmony, typeof(SinglePlayerPlusBlock), nameof(SinglePlayerPlusBlock.DoBlock), nameof(DoBlockPrefix), true);
+        Patch(harmony, typeof(SinglePlayerPlusBlock), nameof(SinglePlayerPlusBlock.DoBlock), nameof(DoBlockPostfix), false);
+        // Each character hit by a block gets its own result: the game passes one result to every target's HitData.
+        Patch(harmony, typeof(HitData), nameof(HitData.SetQTEResult), nameof(SetQteResultPrefix), true);
+        Patch(harmony, typeof(CombatDamage), nameof(CombatDamage.PrepareData), nameof(HitDataPrefix), true);
+        Patch(harmony, typeof(PlayerCombatTarget), nameof(PlayerCombatTarget.ApplyHitImpact), nameof(HitDataPrefix), true);
+        Patch(harmony, typeof(PlayerCombatTarget), nameof(PlayerCombatTarget.HitHP), nameof(HitDataPrefix), true);
     }
 
     private static void Patch(Harmony harmony, Type type, string method, string patch, bool prefix)
@@ -128,12 +160,18 @@ internal static class TeamTiming
         if (GameBridge.InBattle) return;
         if (Battle != Mode) Plugin.Log.LogInfo($"[teamtiming] f{frame} battles now use {Mode}");
         if (BonusBattle != Bonus) Plugin.Log.LogInfo($"[teamtiming] f{frame} battles now use bonus {(Bonus ? "On" : "Off")}");
+        if (SoloBattle != SoloMask) Plugin.Log.LogInfo($"[teamtiming] f{frame} battles now use solo timing {SoloText(SoloMask)}");
         Battle = Mode;
         BonusBattle = Bonus;
+        SoloBattle = SoloMask;
         PassedIn.Clear();
         _attack = null;
+        _moveOwner = -1;
         _boostedQte.Clear();
         _loggedBoost.Clear();
+        _verdicts = null;
+        _perTarget.Clear();
+        _teamCopies.Clear();
     }
 
     private static bool Limited => Running && S.Engine.Occupied.Count(o => o) > 1;
@@ -156,6 +194,14 @@ internal static class TeamTiming
     {
         if (!Running || !NativeCode.Is<EncounterController>(__instance)) return;
         _attack = null;
+        _moveOwner = -1;
+        try
+        {
+            var m = __instance.SelectedCombatMove;
+            var a = m?.mainActor?.TryCast<PlayerCombatActor>();
+            if (a != null && !(m.comboPointCost > 0 || m.isUlt)) _moveOwner = BattleTurns.OwnerSlot(IdOf(a));
+        }
+        catch { _moveOwner = -1; }
         if (!Limited || Battle != Modes.None) return;
         try
         {
@@ -186,7 +232,24 @@ internal static class TeamTiming
 
     private static void AttackDonePrefix(EncounterController __instance)
     {
-        if (Running && NativeCode.Is<EncounterController>(__instance)) _attack = null;
+        if (Running && NativeCode.Is<EncounterController>(__instance)) { _attack = null; _moveOwner = -1; }
+    }
+
+    /// <summary>The player who owns the character of the single-character move running now (-1: none, or a combo).</summary>
+    private static int _moveOwner = -1;
+
+    /// <summary>
+    /// Solo Timing on timed hits: the co-op attack handler (SinglePlayerPlusAttack) turns every player's press into the
+    /// character's timed-hit move. When the acting character's player has Solo Timing on, the other players' Interact
+    /// reads as not pressed inside it, so only their own press moves it. The others' presses still count: the hit is
+    /// graded from every player's real presses (TimingCompensation.Regrade). Combos stay as the game has them.
+    /// </summary>
+    private static void AttackUpdatePrefix(AbstractTimedAttackHandler __instance)
+    {
+        if (!Running || _moveOwner < 0 || _context != null || !SoloTimingOf(_moveOwner)) return;
+        if (Limited && Battle == Modes.None) return; // ForAttack already limits who presses
+        if (!NativeCode.Is<SinglePlayerPlusAttack>(__instance)) return;
+        _context = new HashSet<int> { _moveOwner };
     }
 
     /// <summary>BattleTurns gave the current turn to <paramref name="slot"/> by a pass (synced: on the command's frame).</summary>
@@ -261,18 +324,188 @@ internal static class TeamTiming
             var targets = __instance.blockTargets;
             if (targets == null || targets.Count == 0) return;
             var allowed = new HashSet<int>();
+            _blockFrame = Frame;
             for (int i = 0; i < targets.Count; i++)
             {
                 var who = ForBlock(targets[i]);
-                if (who == null) { _context = null; return; } // at least one unowned character: anyone may block
+                if (who == null) { _context = null; _blockOwners = null; return; } // at least one unowned character: anyone may block
                 foreach (int s in who) allowed.Add(s);
             }
             _context = allowed;
+            _blockOwners = allowed;
         }
         catch { _context = null; }
     }
 
     private static void BlockUpdatePostfix() => _context = null;
+
+    // ---------------------------------------------------------------- whose press moves which character
+
+    /// <summary>Solo Timing (a player's own setting, synced to every PC): their character reacts only to their own presses.</summary>
+    public static bool SoloTimingOf(int slot) => Running && slot >= 0 && slot < 8 && (SoloBattle >> slot & 1) != 0;
+
+    /// <summary>Whether <paramref name="target"/>'s character blocks (pose and flash) for a press by <paramref name="slot"/>.</summary>
+    private static bool ReactsTo(CombatActor target, int slot)
+    {
+        int owner = BattleTurns.OwnerSlot(IdOf(target));
+        if (owner < 0 || owner == slot) return true; // nobody plays it: anyone's press moves it
+        if (Limited && Battle != Modes.Original) return false; // Team Timing: only its player's block counts
+        return !SoloTimingOf(owner);
+    }
+
+    /// <summary>Targets taken out of the co-op block for this DoBlock, with the full list to put back.</summary>
+    private static List<PlayerCombatActor> _allTargets;
+
+    /// <summary>
+    /// SinglePlayerPlusBlock.DoBlock starts one block pose for every character the attack hits, whoever pressed: one
+    /// player's press braced all three (probe 2026-12-03). The characters that don't react to this frame's pressers
+    /// are left out of the call and put back after it. Synced input only, so every PC leaves out the same ones.
+    /// </summary>
+    private static void DoBlockPrefix(SinglePlayerPlusBlock __instance)
+    {
+        _allTargets = null;
+        if (!Running || !NativeCode.Is<SinglePlayerPlusBlock>(__instance)) return;
+        if (!(Limited && Battle != Modes.Original) && !Enumerable.Range(0, InputOverride.SlotCount).Any(SoloTimingOf)) return;
+        try
+        {
+            var targets = __instance.blockTargets;
+            if (targets == null || targets.Count < 1) return;
+            int interact = ActionTable.IndexOf("Interact");
+            var pressers = new List<int>();
+            for (int slot = 0; slot < InputOverride.SlotCount && interact >= 0; slot++)
+            {
+                if (!GameBridge.IsPlaying(slot)) continue;
+                int channel = InputOverride.ChannelOf(GameBridge.CoopPlayer(slot)?.Player);
+                var snap = channel >= 0 ? InputOverride.Current[channel] : null;
+                if (snap != null && (snap.Bits[interact] & ActionBits.ButtonDown) != 0) pressers.Add(slot);
+            }
+            if (pressers.Count == 0) return; // not started by a press this frame: leave the game's call alone
+            var all = new List<PlayerCombatActor>();
+            var keep = new List<PlayerCombatActor>();
+            for (int i = 0; i < targets.Count; i++)
+            {
+                var t = targets[i];
+                all.Add(t);
+                if (t != null && pressers.Any(slot => ReactsTo(t, slot))) keep.Add(t);
+            }
+            if (keep.Count == all.Count) return;
+            Plugin.Log.LogInfo($"[teamtiming] f{Frame} block pose by P{string.Join(",P", pressers.Select(s => s + 1))}: only {string.Join(", ", keep.Select(IdOf))}");
+            targets.Clear();
+            foreach (var t in keep) targets.Add(t);
+            _allTargets = all;
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[teamtiming] block pose: {e.Message}"); }
+    }
+
+    private static void DoBlockPostfix(SinglePlayerPlusBlock __instance)
+    {
+        if (_allTargets == null) return;
+        try
+        {
+            var targets = __instance.blockTargets;
+            targets.Clear();
+            foreach (var t in _allTargets) targets.Add(t);
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[teamtiming] block pose: {e.Message}"); }
+        _allTargets = null;
+    }
+
+    // ---------------------------------------------------------------- one block result per character
+
+    /// <summary>The players who own the characters of the co-op block running now (null: anyone, an unowned one is hit), and its frame.</summary>
+    private static HashSet<int> _blockOwners;
+    private static int _blockFrame = -10;
+
+    /// <summary>Whether <paramref name="slot"/>'s block press counts for one of the characters being hit (the meter's "counted").</summary>
+    public static bool BlockCounts(int slot, HashSet<int> allowed)
+    {
+        if (Frame - _blockFrame <= 2) return _blockOwners == null || _blockOwners.Contains(slot);
+        return allowed == null || allowed.Contains(slot);
+    }
+
+    /// <summary>Every player's verdict for the block graded last (before it was limited to its character), and its QTE.</summary>
+    private static List<(Rewired.Player owner, EQTEResult verdict)> _verdicts;
+    private static int _verdictQte = -1;
+    /// <summary>Each character's own copy of that result, by character.</summary>
+    private static readonly Dictionary<IntPtr, TeamQTEResult> _perTarget = new();
+    /// <summary>
+    /// QTE ids of the copies for characters nobody plays: team-timed, so Team Bonus doesn't add to them. An id, not
+    /// the object: the game copies a result by value into each damage calculation (probe 2026-12-03).
+    /// </summary>
+    private static readonly HashSet<int> _teamCopies = new();
+    private const int TeamQteOffset = 1_000_000;
+
+    /// <summary>
+    /// The game asked one character for the block result (PlayerCombatActor.GetBlockResult) and judged every player's
+    /// press into it: kept here before it is limited to that character's player, for the other characters it hits.
+    /// </summary>
+    public static void NoteBlockVerdicts(TeamQTEResult result)
+    {
+        if (result == null || !Limited || Battle == Modes.Original) return;
+        try
+        {
+            var list = result.results;
+            var verdicts = new List<(Rewired.Player, EQTEResult)>();
+            for (int i = 0; list != null && i < list.Count; i++)
+            {
+                var e = list[i];
+                if (e != null && e.owner != null) verdicts.Add((e.owner, e.result));
+            }
+            _verdicts = verdicts;
+            _verdictQte = result.QteId;
+            _perTarget.Clear();
+            _teamCopies.Clear();
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[teamtiming] block verdicts: {e.Message}"); }
+    }
+
+    /// <summary>
+    /// The result <paramref name="target"/>'s character gets for the block graded last: its own player's verdict
+    /// (Team Bonus counts it as the whole team's), or every player's for a character nobody plays. A party-wide
+    /// attack hands every character the same result, so one player's block protected everyone (playtest 2026-12-02).
+    /// </summary>
+    public static TeamQTEResult ForTarget(TeamQTEResult result, CombatTarget target)
+    {
+        if (result == null || _verdicts == null || target == null || !Limited || Battle == Modes.Original) return result;
+        try
+        {
+            if (result.QteId != _verdictQte || _perTarget.ContainsValue(result)) return result;
+            var actor = target.TryCast<PlayerCombatTarget>()?.GetOwner();
+            if (actor == null) return result;
+            if (_perTarget.TryGetValue(actor.Pointer, out var mine) && (mine.QteId == _verdictQte || mine.QteId == _verdictQte + TeamQteOffset)) return mine;
+            var copy = result.GetPooledCopy();
+            var allowed = ForBlock(actor);
+            if (allowed == null)
+            {
+                copy.qteId = _verdictQte + TeamQteOffset;
+                _teamCopies.Add(copy.qteId);
+            }
+            foreach (var (owner, verdict) in _verdicts) TimingCompensation.SetResult(copy, owner, verdict);
+            if (allowed != null) TimingCompensation.Limit(copy, allowed, "block");
+            _perTarget[actor.Pointer] = copy;
+            Plugin.Log.LogInfo($"[teamtiming] f{Frame} block for {IdOf(actor)}: counts as {copy.GetSuccessCount()} success(es), from {(allowed == null ? "everyone (nobody plays it)" : "P" + (allowed.First() + 1))}");
+            return copy;
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[teamtiming] block for a character: {e.Message}"); return result; }
+    }
+
+    private static void SetQteResultPrefix(HitData __instance, ref TeamQTEResult __0)
+    {
+        if (_verdicts == null || __0 == null || !NativeCode.Is<HitData>(__instance)) return;
+        try { __0 = ForTarget(__0, __instance.target); } catch { }
+    }
+
+    private static void HitDataPrefix(HitData __0)
+    {
+        if (_verdicts == null || __0 == null) return;
+        try
+        {
+            var q = __0.qteResult;
+            var mine = ForTarget(q, __0.target);
+            if (mine != null && q != null && mine.Pointer != q.Pointer) __0.qteResult = mine;
+        }
+        catch { }
+    }
 
     // ---------------------------------------------------------------- the timed-hit panel
 
@@ -309,6 +542,7 @@ internal static class TeamTiming
     private static void SuccessCountPostfix(TeamQTEResult __instance, ref int __result)
     {
         if (!Running || !Limited || !BonusBattle || Battle == Modes.Original || __result <= 0 || !NativeCode.Is<TeamQTEResult>(__instance)) return;
+        if (_teamCopies.Count > 0 && _teamCopies.Contains(__instance.QteId)) return; // a character nobody plays: team-timed, no bonus
         try
         {
             int orig = __result;
@@ -341,6 +575,33 @@ internal static class TeamTiming
     /// <summary>Panel rows hidden because their player's press didn't count; shown again when it counts or the panel clears.</summary>
     private static readonly HashSet<IntPtr> HiddenRows = new();
 
+    [ThreadStatic] private static bool _panelInner, _panelSkip;
+
+    /// <summary>
+    /// Solo Timing hid another player's press from the game during a timed hit (no move for it), but the press still
+    /// counts: the panel shows the grade of their real press instead of the game's "no press".
+    /// </summary>
+    private static bool PanelRowPrefix(TimedHitPlayerUI __instance, QTEResult __0)
+    {
+        if (_panelInner || __0 == null || __0.owner == null || __0.result != EQTEResult.FailDidNoPress) return true;
+        if (_moveOwner < 0 || !SoloTimingOf(_moveOwner) || (Limited && Battle == Modes.None)) return true;
+        if (!NativeCode.Is<TimedHitPlayerUI>(__instance)) return true;
+        try
+        {
+            int slot = GameBridge.SlotOf(__0.owner);
+            if (slot < 0 || slot == _moveOwner) return true;
+            var graded = TimingCompensation.PanelGrade(__0.owner);
+            if (graded == null || !TimingCompensation.IsSuccess(graded.Value)) return true;
+            _panelInner = true;
+            try { __instance.AddResult(new QTEResult(__0.owner, graded.Value)); }
+            finally { _panelInner = false; }
+            _panelSkip = true;
+            Plugin.Log.LogInfo($"[teamtiming] f{Frame} panel: P{slot + 1}'s press counted ({graded.Value}; Solo Timing kept it from moving P{_moveOwner + 1}'s character)");
+            return false;
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[teamtiming] panel: {e.Message}"); return true; }
+    }
+
     /// <summary>
     /// The game's timed-hit panel (right side, a row per player) showed a cross for a player whose press didn't count,
     /// which reads as a miss. Their row is hidden instead, and comes back with the first result that is theirs to
@@ -348,6 +609,7 @@ internal static class TeamTiming
     /// </summary>
     private static void PanelRowPostfix(TimedHitPlayerUI __instance, QTEResult __0)
     {
+        if (_panelSkip && !_panelInner) { _panelSkip = false; return; } // the prefix drew this row itself
         if (__0 == null || __0.owner == null || !NativeCode.Is<TimedHitPlayerUI>(__instance)) return;
         try
         {

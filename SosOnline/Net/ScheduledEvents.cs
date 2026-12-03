@@ -65,6 +65,16 @@ internal readonly record struct AssignCharacterEvent(int Slot, string Character)
     public override string ToString() => $"P{Slot + 1} plays {Character}";
 }
 
+/// <summary>Which players have Solo Timing on: bit N for slot N (battles use it from the next one on).</summary>
+internal readonly record struct SoloTimingEvent(byte Mask) : IScheduledEvent
+{
+    public const byte Id = 6;
+    public byte Kind => Id;
+    public void Write(BinaryWriter w) => w.Write(Mask);
+    public static SoloTimingEvent Read(BinaryReader r) => new(r.ReadByte());
+    public override string ToString() => $"mask {Mask}";
+}
+
 /// <summary>
 /// The host's timed decisions (scheduled events): every PC applies each on the frame the host picked, and the area log
 /// keeps the ones since the area entry, with the values at the entry, so a joiner replaying the area applies them on
@@ -109,6 +119,7 @@ internal sealed class ScheduledEvents
         [InputDelayEvent.Id] = new("input delay change", true, r => InputDelayEvent.Read(r)),
         [TurnCommandEvent.Id] = new("turn command", false, r => TurnCommandEvent.Read(r)),
         [AssignCharacterEvent.Id] = new("character change", false, r => AssignCharacterEvent.Read(r)),
+        [SoloTimingEvent.Id] = new("Solo Timing change", true, r => SoloTimingEvent.Read(r)),
     };
 
     private sealed class Handler

@@ -78,6 +78,8 @@ internal static class ModOptions
                     () => SettingLabels.Help(SettingLabels.StatusBar)),
                 OptionRow.Toggle(SettingLabels.TimingMeter, () => Settings.TimingMeter, on => Settings.TimingMeter = on,
                     () => SettingLabels.Help(SettingLabels.TimingMeter)),
+                OptionRow.Toggle(SettingLabels.SoloTiming, () => Settings.SoloTiming, on => Settings.SoloTiming = on,
+                    () => SettingLabels.Help(SettingLabels.SoloTiming)),
             },
         },
         new OptionsTab

@@ -69,6 +69,7 @@ Session flags:
 | `--sosonline-name=TEXT` | A test player name; escapes like `\n` and `\u0020` for characters a command line can't carry. |
 | `--sosonline-delayat=F:D,…` | The host changes **Input Delay** on frame F, as from its pause screen (D in frames, 0 for Auto). |
 | `--sosonline-teamtimingat=F:MODE` | The host changes **Team Timing** on frame F, as from its pause screen (`original`, `hitsonly`, `none`). |
+| `--sosonline-solotiming[=0]` | This player's **Solo Timing** on (or off with `=0`), instead of the saved setting. |
 | `--sosonline-ownturns=0\|1` | Overrides the host's **Battle Turns** setting (1: Custom, 0: Original). |
 | `--sosonline-joinmode=ask\|auto\|off\|catchup` | The host's **Rejoin** setting (test runs default to `catchup`, the replay first). |
 | `--sosonline-door=F,…` | Every PC loads its current area again on frame F: a synced door, so a waiting friend joins (pass it to every instance in the session). |
