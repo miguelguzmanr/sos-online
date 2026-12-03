@@ -22,16 +22,12 @@ internal sealed partial class Session
         // A joiner replaying (or not merged yet) takes the session's release frames from the area log and the host.
         if (_catchUp != null || Engine.Observer) return;
         if (IsHost) { _additiveReports.Report(LocalSlot, key, frame); TryReleaseAdditive(); return; }
-        var (w, ms) = Protocol.Begin(Msg.AdditiveReached);
-        w.Write(key);
-        w.Write(frame);
-        Send(HostId, ms, true);
+        Send(HostId, new AdditiveReachedMessage(key, frame), true);
     }
 
     private void OnAdditiveReached(Peer peer, BinaryReader r)
     {
-        string key = r.ReadString();
-        int frame = r.ReadInt32();
+        var (key, frame) = AdditiveReachedMessage.Read(r);
         if (peer == null || Joining(peer)) return;
         _additiveReports.Report(peer.Slot, key, frame);
         TryReleaseAdditive();
@@ -39,9 +35,7 @@ internal sealed partial class Session
 
     private void OnAdditiveRelease(BinaryReader r)
     {
-        string key = r.ReadString();
-        int at = r.ReadInt32();
-        double timeBase = r.ReadDouble();
+        var (key, at, timeBase) = AdditiveReleaseMessage.Read(r);
         AdditiveBarrier.Schedule(key, at, timeBase);
     }
 
@@ -57,11 +51,7 @@ internal sealed partial class Session
             Plugin.Log.LogInfo($"[additive] {key}: reached at {r.Arrivals}; release at f{release}");
             foreach (var peer in _peers.Values.Where(RunsFrames))
             {
-                var (w, ms) = Protocol.Begin(Msg.AdditiveRelease);
-                w.Write(key);
-                w.Write(release);
-                w.Write(timeBase);
-                Send(peer.Id, ms, true);
+                Send(peer.Id, new AdditiveReleaseMessage(key, release, timeBase), true);
             }
             _area.LogAdditive(release, key, timeBase);
             AdditiveBarrier.Schedule(key, release, timeBase);

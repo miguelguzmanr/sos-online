@@ -35,9 +35,7 @@ internal sealed partial class Session
             bool on = Settings.SoloTiming;
             if (_soloSent == on) return;
             _soloSent = on;
-            var (w, ms) = Protocol.Begin(Msg.SoloTiming);
-            w.Write(on);
-            Send(HostId, ms, true);
+            Send(HostId, new SoloTimingMessage(on), true);
             return;
         }
         if (!Engine.Running || Phase != Phase.Running) return;

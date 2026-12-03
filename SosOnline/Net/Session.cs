@@ -193,11 +193,7 @@ internal sealed partial class Session
         return set.OrderBy(i => i).ToList();
     }
 
-    private static void WriteDlc(BinaryWriter w, List<int> ids)
-    {
-        w.Write(ids.Count);
-        foreach (int id in ids) w.Write(id);
-    }
+    private static void WriteDlc(BinaryWriter w, List<int> ids) => DlcOwnedMessage.WriteIds(w, ids);
 
     /// <summary>
     /// The session's rules after its DLC set, in every message that starts lockstep on a PC (Start, DropIn, CatchUp).
@@ -262,14 +258,7 @@ internal sealed partial class Session
         _hostSettingsSent = now;
         foreach (var peer in _peers.Values)
         {
-            var (w, ms) = Protocol.Begin(Msg.HostSettings);
-            w.Write(now.Item1);
-            w.Write(now.Item2);
-            w.Write(now.Item3);
-            w.Write(now.Item4);
-            w.Write(now.Item5);
-            w.Write(now.Item6);
-            Send(peer.Id, ms, true);
+            Send(peer.Id, new HostSettingsMessage(now.Item1, now.Item2, now.Item3, now.Item4, now.Item5, now.Item6), true);
         }
     }
 
@@ -319,12 +308,7 @@ internal sealed partial class Session
     private string _sentDlc = "";
     private double _nextDlcCheck;
 
-    private static List<int> ReadDlc(BinaryReader r)
-    {
-        var ids = new List<int>();
-        for (int n = r.ReadInt32(); n > 0; n--) ids.Add(r.ReadInt32());
-        return ids;
-    }
+    private static List<int> ReadDlc(BinaryReader r) => DlcOwnedMessage.ReadIds(r);
 
     /// <summary>
     /// Guest: this PC left the run to re-sync and waits to drop in again (<see cref="GuestJoin.AwaitingRejoin"/>). Its
@@ -481,17 +465,9 @@ internal sealed partial class Session
             Joins.FilesSent(peer.Id, _transferId);
             foreach (var (name, data) in files)
             {
-                var (w, ms) = Protocol.Begin(Msg.File);
-                w.Write(_transferId);
-                w.Write(name);
-                w.WriteBytes(data);
-                Send(peer.Id, ms, true);
+                Send(peer.Id, new FileMessage(_transferId, name, data), true);
             }
-            var (w2, ms2) = Protocol.Begin(Msg.FilesDone);
-            w2.Write(_transferId);
-            w2.Write(files.Count);
-            w2.Write(inPlace);
-            Send(peer.Id, ms2, true);
+            Send(peer.Id, new FilesDoneMessage(_transferId, files.Count, inPlace), true);
         }
         return files.Count;
     }
@@ -565,9 +541,7 @@ internal sealed partial class Session
         if (!IsHost || Phase != Phase.Running) return;
         foreach (var peer in _peers.Values)
         {
-            var (w, ms) = Protocol.Begin(Msg.Stop);
-            w.Write("the host ended it");
-            Send(peer.Id, ms, true);
+            Send(peer.Id, new StopMessage("the host ended it"), true);
         }
         StopLockstep("the host ended it");
         CloseAfterEnd();
@@ -700,8 +674,7 @@ internal sealed partial class Session
         if (!InSession) return;
         foreach (var peer in _peers.Values)
         {
-            var (w, ms) = Protocol.Begin(Msg.Bye);
-            Send(peer.Id, ms, true);
+            Send(peer.Id, new SignalMessage(Msg.Bye), true);
         }
         if (Phase == Phase.Running) StopLockstep("you left");
         if (!UsingUdp && LobbyId != 0) SteamApi.LeaveLobby(LobbyId);
@@ -731,8 +704,7 @@ internal sealed partial class Session
         if (!IsHost || _peers.Count == 0) { Toast.Show("No friends connected"); return; }
         foreach (var peer in _peers.Values)
         {
-            var (w, ms) = Protocol.Begin(Msg.LogRequest);
-            Send(peer.Id, ms, true);
+            Send(peer.Id, new SignalMessage(Msg.LogRequest), true);
         }
         Toast.Show($"Asked {PlayerNames.List(_peers.Values.Select(p => p.Name).ToList())} for logs");
     }
@@ -749,11 +721,7 @@ internal sealed partial class Session
             int offset = i * LogShare.ChunkBytes;
             var piece = new byte[Math.Min(LogShare.ChunkBytes, zip.Length - offset)];
             Buffer.BlockCopy(zip, offset, piece, 0, piece.Length);
-            var (w, ms) = Protocol.Begin(Msg.LogChunk);
-            w.Write(id);
-            w.Write(i);
-            w.Write(count);
-            w.WriteBytes(piece);
+            var ms = Protocol.Encode(new LogChunkMessage(id, i, count, piece));
             if (HostId != 0 && Transport != null) Transport.SendBulk(HostId, ms.GetBuffer(), (int)ms.Length);
         }
         Plugin.Log.LogInfo($"[logs] sent {zip.Length / 1024} KB of logs to the host in {count} piece(s)");
@@ -817,9 +785,7 @@ internal sealed partial class Session
             if (key != _sentDlc)
             {
                 _sentDlc = key;
-                var (w, ms) = Protocol.Begin(Msg.DlcOwned);
-                WriteDlc(w, dlc);
-                Send(HostId, ms, true);
+                Send(HostId, new DlcOwnedMessage(dlc), true);
                 Plugin.Log.LogInfo($"[dlc] told the host this PC's DLC: {DlcGate.Describe(dlc)}");
             }
         }
@@ -828,9 +794,7 @@ internal sealed partial class Session
             _nextPing = now + 1.0;
             foreach (var peer in _peers.Values)
             {
-                var (w, ms) = Protocol.Begin(Msg.Ping);
-                w.Write(now);
-                Send(peer.Id, ms, false);
+                Send(peer.Id, PingMessage.Ping(now), false);
             }
         }
         if (IsHost && LobbyId != 0 && now >= _nextLobbyPoll)
@@ -841,9 +805,7 @@ internal sealed partial class Session
             {
                 if (member == Transport.LocalId || _peers.ContainsKey(member)) continue;
                 SteamApi.Accept(member);
-                var (w, ms) = Protocol.Begin(Msg.Ping);
-                w.Write(now);
-                Send(member, ms, true);
+                Send(member, PingMessage.Ping(now), true);
             }
         }
 
@@ -869,10 +831,7 @@ internal sealed partial class Session
         if (_awaitingReturnReload && SaveMirror.ReloadDone)
         {
             _awaitingReturnReload = false;
-            var (w, ms) = Protocol.Begin(Msg.Ready);
-            w.Write(_transferId);
-            w.Write(GameClock.Now);
-            Send(HostId, ms, true);
+            Send(HostId, new ReadyMessage(_transferId, GameClock.Now), true);
             Plugin.Log.LogInfo($"[return] area entry save loaded (transfer {_transferId})");
         }
         bool loadingFiles = _guest.State == GuestJoinState.LoadingFiles;
@@ -881,10 +840,7 @@ internal sealed partial class Session
         if (loadingFiles && SaveMirror.ReloadDone && GameBridge.Booted && (_readyAnywhere || GameBridge.AtTitleScreen))
         {
             _guest.FilesLoaded();
-            var (w, ms) = Protocol.Begin(Msg.Ready);
-            w.Write(_transferId);
-            w.Write(GameClock.Now);
-            Send(HostId, ms, true);
+            Send(HostId, new ReadyMessage(_transferId, GameClock.Now), true);
             Status = _readyAnywhere ? "Joining…" : "Waiting for the host…";
         }
     }
@@ -1009,9 +965,7 @@ internal sealed partial class Session
                 if (reason == null && slot < 0) reason = "the game is full.";
                 if (reason != null)
                 {
-                    var (w, ms) = Protocol.Begin(Msg.Reject);
-                    w.Write(reason);
-                    Send(from, ms, true);
+                    Send(from, new RejectMessage(reason), true);
                     Plugin.Log.LogInfo($"[session] rejected {name}: {reason}");
                     return;
                 }
@@ -1049,15 +1003,15 @@ internal sealed partial class Session
                 break;
             case Msg.DlcOwned:
                 if (peer == null) break;
-                peer.Dlc = ReadDlc(r);
+                peer.Dlc = DlcOwnedMessage.Read(r).Ids;
                 Plugin.Log.LogInfo($"[dlc] {peer.Name} owns: {DlcGate.Describe(peer.Dlc)}");
                 break;
             case Msg.Ready:
             {
                 if (peer == null) return;
-                int transfer = r.ReadInt32();
-                Joins.FilesLoaded(peer.Id, transfer);
-                peer.ClockLead = r.ReadDouble() - GameClock.Now;
+                var m = ReadyMessage.Read(r);
+                Joins.FilesLoaded(peer.Id, m.Transfer);
+                peer.ClockLead = m.Clock - GameClock.Now;
                 TryBeginLockstep();
                 break;
             }
@@ -1080,18 +1034,16 @@ internal sealed partial class Session
             {
                 // A joiner catching up replays loads the session finished long ago.
                 if (peer == null || Joining(peer)) return;
-                int seq = r.ReadInt32();
-                int at = r.ReadInt32();
-                _loadReports.Report(peer.Slot, seq, at);
+                var m = BarrierStepMessage.Read(type, r);
+                _loadReports.Report(peer.Slot, m.Seq, m.Frame);
                 TryReleaseLoad();
                 break;
             }
             case Msg.LevelUpReady:
             {
                 if (peer == null || Joining(peer)) return;
-                int seq = r.ReadInt32();
-                int at = r.ReadInt32();
-                _levelUpReports.Report(peer.Slot, seq, at);
+                var m = BarrierStepMessage.Read(type, r);
+                _levelUpReports.Report(peer.Slot, m.Seq, m.Frame);
                 TryReleaseLevelUp();
                 break;
             }
@@ -1103,13 +1055,13 @@ internal sealed partial class Session
                 if (peer == null) break;
                 double since = Joins.Get(peer.Id)?.Since ?? Now;
                 var actions = Joins.CaughtUp(peer.Id);
-                if (Has(actions, JoinActionKind.Merge)) MergeCaughtUp(peer, r.ReadInt32(), since);
+                if (Has(actions, JoinActionKind.Merge)) MergeCaughtUp(peer, CaughtUpMessage.Read(r).Frame, since);
                 Carry(actions);
                 break;
             }
             case Msg.CatchUpFailed:
                 if (peer == null || !Joining(peer)) return;
-                Plugin.Log.LogWarning($"[catchup] {peer.Name}: replay diverged ({r.ReadString()}); reloading in place instead");
+                Plugin.Log.LogWarning($"[catchup] {peer.Name}: replay diverged ({CatchUpFailedMessage.Read(r).Reason}); reloading in place instead");
                 Carry(Joins.ReplayFailed(peer.Id));
                 break;
             case Msg.Bye:
@@ -1117,19 +1069,17 @@ internal sealed partial class Session
                 break;
             case Msg.PauseStatus:
             {
-                int slot = r.ReadByte();
-                bool paused = r.ReadBoolean();
+                var (slot, paused) = PauseStatusMessage.Read(r);
                 if (peer == null || slot != peer.Slot) return;
                 OnPauseStatus(slot, paused);
                 break;
             }
             case Msg.SoloTiming:
-                if (peer != null) OnSoloTiming(peer, r.ReadBoolean());
+                if (peer != null) OnSoloTiming(peer, SoloTimingMessage.Read(r).On);
                 break;
             case Msg.DeviceKind:
             {
-                int slot = r.ReadByte();
-                byte kind = r.ReadByte();
+                var (slot, kind) = DeviceKindMessage.Read(r);
                 if (peer == null || slot != peer.Slot) return;
                 OnDevice(slot, kind);
                 break;
@@ -1137,14 +1087,12 @@ internal sealed partial class Session
             case Msg.LogChunk:
             {
                 if (peer == null) return;
-                int id = r.ReadInt32(), index = r.ReadInt32(), count = r.ReadInt32();
-                var piece = r.ReadBytes();
-                string path = LogShare.Receive(from, peer.Name, id, index, count, piece);
+                var m = LogChunkMessage.Read(r);
+                string path = LogShare.Receive(from, peer.Name, m.Id, m.Index, m.Count, m.Piece);
                 if (path == null) return;
                 Plugin.Log.LogInfo($"[logs] received {peer.Name}'s logs: {path}");
                 Toast.Show($"{peer.Name}'s logs are in Open Logs Folder");
-                var (w, ms) = Protocol.Begin(Msg.LogReceived);
-                Send(from, ms, true);
+                Send(from, new SignalMessage(Msg.LogReceived), true);
                 break;
             }
             case Msg.LeaveRequest:
@@ -1153,8 +1101,7 @@ internal sealed partial class Session
                 break;
             case Msg.ResyncRequest:
             {
-                string reason = r.ReadString();
-                int divergedAt = r.ReadInt32();
+                var (reason, divergedAt) = ResyncRequestMessage.Read(r);
                 // Only from a player in the run (one already leaving just leaves).
                 if (peer == null || Joins.StateOf(peer.Id) != JoinState.Playing || Phase != Phase.Running) return;
                 Plugin.Log.LogWarning($"[resync] {peer.Name}: diverged at f{divergedAt} ({reason}); dropping in again");
@@ -1172,10 +1119,9 @@ internal sealed partial class Session
         {
             case Msg.Welcome:
             {
-                LocalSlot = r.ReadInt32();
-                bool joining = r.ReadBoolean(); // a co-op is running that we join
-                bool asking = r.ReadBoolean();
-                _hostTakesBack = r.ReadBoolean();
+                var (slot, joining, asking, takesBack) = WelcomeMessage.Read(r); // joining: a co-op is running that we join
+                LocalSlot = slot;
+                _hostTakesBack = takesBack;
                 if (_reconnectUntil >= 0) { Plugin.Log.LogInfo("[session] reconnected to the host"); StopReconnecting(null); }
                 if (!_peers.ContainsKey(HostId))
                     _peers[HostId] = new Peer { Id = HostId, Slot = 0, Name = Transport.Describe(HostId), LastHeard = Now };
@@ -1207,31 +1153,32 @@ internal sealed partial class Session
                 Toast.Show($"{SlotName[0] ?? "The host"} asks for your logs. Pause to send them.");
                 break;
             case Msg.Reject:
-                SetError("Can't join: " + r.ReadString());
+                SetError("Can't join: " + RejectMessage.Read(r).Reason);
                 Leave();
                 break;
             case Msg.PlayersRelease:
             {
-                int at = r.ReadInt32();
+                int at = PlayersReleaseMessage.Read(r).Frame;
                 if (Engine.Running) Engine.ReleasePlayers(at);
                 break;
             }
             case Msg.Roster:
+            {
+                var roster = RosterMessage.Read(r, InputOverride.SlotCount);
                 for (int s = 0; s < InputOverride.SlotCount; s++)
                 {
-                    SlotPeer[s] = r.ReadUInt64();
-                    string slotName = r.ReadString();
+                    SlotPeer[s] = roster.Ids[s];
+                    string slotName = roster.Names[s];
                     SlotName[s] = string.IsNullOrEmpty(slotName) ? null : PlayerNames.Clean(slotName, $"Player {s + 1}");
                 }
                 if (_peers.TryGetValue(HostId, out var hp)) hp.Name = SlotName[0];
                 break;
+            }
             case Msg.Ping: Pong(HostId, r); break;
             case Msg.Pong: _peers.TryGetValue(HostId, out var h); OnPong(h, r); break;
             case Msg.File:
             {
-                int id = r.ReadInt32();
-                string name = r.ReadString();
-                byte[] bytes = r.ReadBytes();
+                var (id, name, bytes) = FileMessage.Read(r);
                 if (id != _transferId)
                 {
                     _transferId = id;
@@ -1246,9 +1193,9 @@ internal sealed partial class Session
             }
             case Msg.FilesDone:
             {
-                int id = r.ReadInt32();
-                _expectedFiles = r.ReadInt32();
-                _readyAnywhere = r.ReadBoolean();
+                var (id, count, anywhere) = FilesDoneMessage.Read(r);
+                _expectedFiles = count;
+                _readyAnywhere = anywhere;
                 if (id != _transferId) { _transferId = id; SaveMirror.BeginReceive(); _receivedFiles = 0; }
                 if (!GameBridge.AtTitleScreen && !_readyAnywhere) Status = "The host is starting. Go to the title screen!";
                 SaveMirror.SetActiveAndReload(true);
@@ -1285,8 +1232,7 @@ internal sealed partial class Session
                 break;
             case Msg.Merge:
             {
-                int at = r.ReadInt32();
-                int slot = r.ReadInt32();
+                var (at, slot) = MergeMessage.Read(r);
                 if (!Engine.Running) break;
                 Engine.AddSlot(slot, at);
                 Engine.Schedule(at, () => GameBridge.RegisterSlotPlayers(new[] { slot }));
@@ -1317,9 +1263,7 @@ internal sealed partial class Session
                 break;
             case Msg.DropInSave:
             {
-                int at = r.ReadInt32();
-                string names = r.ReadString();
-                bool atEntry = r.ReadBoolean();
+                var (at, names, atEntry) = DropInSaveMessage.Read(r);
                 if (!Engine.Running) break;
                 if (!atEntry) Engine.Schedule(at, () => SaveForDropIn(at));
                 Engine.HoldPlayers(at);
@@ -1355,8 +1299,8 @@ internal sealed partial class Session
             }
             case Msg.LevelUpRelease:
             {
-                r.ReadInt32(); // sequence (the host's bookkeeping)
-                ScheduleLevelUpRelease(r.ReadInt32());
+                // The sequence is the host's bookkeeping.
+                ScheduleLevelUpRelease(BarrierStepMessage.Read(type, r).Frame);
                 break;
             }
             case Msg.AdditiveRelease:
@@ -1364,15 +1308,13 @@ internal sealed partial class Session
                 break;
             case Msg.LoadRelease:
             {
-                int seq = r.ReadInt32();
-                int at = r.ReadInt32();
-                double timeBase = r.ReadDouble();
+                var (seq, at, timeBase) = LoadReleaseMessage.Read(r);
                 ScheduleLoadRelease(seq, at, timeBase);
                 break;
             }
             case Msg.Stop:
             {
-                string reason = r.ReadString();
+                string reason = StopMessage.Read(r).Reason;
                 bool catchingUp = _catchUp != null;
                 StopLockstep(reason);
                 // Still joining when the host went back to the title screen: wait there with the others. A joiner
@@ -1393,41 +1335,39 @@ internal sealed partial class Session
             }
             case Msg.SlotLeft:
             {
-                int leftSlot = r.ReadInt32();
-                int leftFrame = r.ReadInt32();
+                var (leftSlot, leftFrame) = SlotLeftMessage.Read(r);
                 ApplySlotLeave(leftSlot, leftFrame);
                 break;
             }
             case Msg.PauseStatus:
             {
-                int slot = r.ReadByte();
-                bool paused = r.ReadBoolean();
+                var (slot, paused) = PauseStatusMessage.Read(r);
                 if (slot != LocalSlot) OnPauseStatus(slot, paused);
                 break;
             }
             case Msg.DeviceKind:
             {
-                int slot = r.ReadByte();
-                byte kind = r.ReadByte();
+                var (slot, kind) = DeviceKindMessage.Read(r);
                 if (slot != LocalSlot) OnDevice(slot, kind);
                 break;
             }
             case Msg.HostSettings:
+            {
+                var m = HostSettingsMessage.Read(r);
                 HostView = new HostSettingsView
                 {
-                    Rejoin = (Settings.RejoinModes)r.ReadByte(),
-                    Delay = r.ReadInt32(),
-                    OwnTurns = r.ReadBoolean(),
-                    TeamTiming = (TeamTiming.Modes)r.ReadByte(),
-                    TeamBonus = r.ReadBoolean(),
-                    OpenOnStart = r.ReadBoolean(),
+                    Rejoin = (Settings.RejoinModes)m.Rejoin,
+                    Delay = m.Delay,
+                    OwnTurns = m.OwnTurns,
+                    TeamTiming = (TeamTiming.Modes)m.TeamTiming,
+                    TeamBonus = m.TeamBonus,
+                    OpenOnStart = m.OpenOnStart,
                 };
                 break;
+            }
             case Msg.AreaFiles:
             {
-                int id = r.ReadInt32();
-                var files = new List<(string, byte[])>();
-                for (int n = r.ReadInt32(); n > 0; n--) files.Add((r.ReadString(), r.ReadBytes()));
+                var (id, files) = AreaFilesMessage.Read(r);
                 if (!Engine.Running) break;
                 foreach (var (name, data) in files) SaveMirror.WriteFile(name, data);
                 _transferId = id;
@@ -1449,8 +1389,7 @@ internal sealed partial class Session
                 break;
             case Msg.EndAt:
             {
-                int at = r.ReadInt32();
-                string reason = r.ReadString();
+                var (at, reason) = EndAtMessage.Read(r);
                 if (Phase != Phase.Running) break;
                 if (CatchingUp || at < Engine.Frame) { StopLockstep(reason); break; }
                 Engine.EndAt(at, () => EndSessionDeterministic(reason));
@@ -1469,12 +1408,7 @@ internal sealed partial class Session
     private void SendWelcome(Peer peer)
     {
         _hostSettingsSent = null; // the new guest gets the host's settings too
-        var (w, ms) = Protocol.Begin(Msg.Welcome);
-        w.Write(peer.Slot);
-        w.Write(Joining(peer));
-        w.Write(Joins.StateOf(peer.Id) == JoinState.WaitingForApproval);
-        w.Write(Settings.Rejoin != Settings.RejoinModes.Off);
-        Send(peer.Id, ms, true);
+        Send(peer.Id, new WelcomeMessage(peer.Slot, Joining(peer), Joins.StateOf(peer.Id) == JoinState.WaitingForApproval, Settings.Rejoin != Settings.RejoinModes.Off), true);
     }
 
     /// <summary>
@@ -1495,8 +1429,7 @@ internal sealed partial class Session
     {
         if (Role != Role.Guest || Phase != Phase.Lobby || _sentBooted || !GameBridge.Booted || !_peers.ContainsKey(HostId)) return;
         _sentBooted = true;
-        var (w, ms) = Protocol.Begin(Msg.Booted);
-        Send(HostId, ms, true);
+        Send(HostId, new SignalMessage(Msg.Booted), true);
     }
 
     /// <summary>Host (pause screen): lets a waiting friend in. Everyone reloads at the next area entry.</summary>
@@ -1512,27 +1445,19 @@ internal sealed partial class Session
     {
         foreach (var peer in _peers.Values)
         {
-            var (w, ms) = Protocol.Begin(Msg.Roster);
-            for (int s = 0; s < InputOverride.SlotCount; s++)
-            {
-                w.Write(SlotPeer[s]);
-                w.Write(SlotName[s] ?? "");
-            }
-            Send(peer.Id, ms, true);
+            Send(peer.Id, new RosterMessage(SlotPeer, SlotName), true);
         }
     }
 
     private void Pong(ulong to, BinaryReader r)
     {
-        var (w, ms) = Protocol.Begin(Msg.Pong);
-        w.Write(r.ReadDouble());
-        Send(to, ms, false);
+        Send(to, PingMessage.Pong(PingMessage.Read(r)), false);
     }
 
     private void OnPong(Peer peer, BinaryReader r)
     {
         if (peer == null) return;
-        double sent = r.ReadDouble();
+        double sent = PingMessage.Read(r);
         // Pings sent while the connection was still being set up come back late all at once (723 ms and 1064 ms on
         // 2026-11-26, against 50 ms later): not the ping the input delay should be picked from.
         if (sent < peer.JoinedAt) return;
@@ -1584,10 +1509,7 @@ internal sealed partial class Session
                 ApplySlotLeave(peer.Slot, leaveFrame);
                 foreach (var other in _peers.Values)
                 {
-                    var (w, ms) = Protocol.Begin(Msg.SlotLeft);
-                    w.Write(peer.Slot);
-                    w.Write(leaveFrame);
-                    Send(other.Id, ms, true);
+                    Send(other.Id, new SlotLeftMessage(peer.Slot, leaveFrame), true);
                 }
             }
             BroadcastRoster();
@@ -1653,9 +1575,7 @@ internal sealed partial class Session
             if (IsHost)
                 foreach (var peer in _peers.Values)
                 {
-                    var (w, ms) = Protocol.Begin(Msg.Stop);
-                    w.Write(reason);
-                    Send(peer.Id, ms, true);
+                    Send(peer.Id, new StopMessage(reason), true);
                 }
             AfterLockstep();
         };
@@ -1868,9 +1788,7 @@ internal sealed partial class Session
         {
             // The replay doesn't reproduce the live game: give up on catching up, the host reloads in place instead.
             Plugin.Log.LogWarning($"[catchup] f{frame} replay diverged: {Sync.LastDesyncReason}");
-            var (w, ms) = Protocol.Begin(Msg.CatchUpFailed);
-            w.Write(Sync.LastDesyncReason ?? "");
-            Send(HostId, ms, true);
+            Send(HostId, new CatchUpFailedMessage(Sync.LastDesyncReason ?? ""), true);
             _guest.JoinStopped();
             if (_guest.Rejoin) { RejoinFallBack("out of sync while joining"); return; }
             StopLockstep("out of sync while joining");
@@ -1886,10 +1804,7 @@ internal sealed partial class Session
                 _guest.WentOutOfSync();
                 Plugin.Log.LogWarning($"[resync] f{frame} this PC diverged ({Sync.LastDesyncReason}); asking the host to re-sync");
                 SaveBackup.SnapshotSession("desync");
-                var (w, ms) = Protocol.Begin(Msg.ResyncRequest);
-                w.Write(Sync.LastDesyncReason ?? "");
-                w.Write(frame);
-                Send(HostId, ms, true);
+                Send(HostId, new ResyncRequestMessage(Sync.LastDesyncReason ?? "", frame), true);
                 Status = "Out of sync. Reloading to rejoin…";
                 Toast.Show("Your game got out of sync. Re-syncing…");
             }
@@ -1929,10 +1844,7 @@ internal sealed partial class Session
         if (IsHost) { _levelUpReports.Report(LocalSlot, seq, frame); TryReleaseLevelUp(); }
         else
         {
-            var (w, ms) = Protocol.Begin(Msg.LevelUpReady);
-            w.Write(seq);
-            w.Write(frame);
-            Send(HostId, ms, true);
+            Send(HostId, new BarrierStepMessage(Msg.LevelUpReady, seq, frame), true);
         }
     }
 
@@ -1945,10 +1857,7 @@ internal sealed partial class Session
             Plugin.Log.LogInfo($"[levelup] level-up {seq}: scene at {r.Arrivals}; start at f{release}");
             foreach (var peer in _peers.Values.Where(RunsFrames))
             {
-                var (w, ms) = Protocol.Begin(Msg.LevelUpRelease);
-                w.Write(seq);
-                w.Write(release);
-                Send(peer.Id, ms, true);
+                Send(peer.Id, new BarrierStepMessage(Msg.LevelUpRelease, seq, release), true);
             }
             _area.LogLevelUp(release);
             ScheduleLevelUpRelease(release);
@@ -2010,10 +1919,7 @@ internal sealed partial class Session
         if (IsHost) { _loadReports.Report(LocalSlot, seq, frame); TryReleaseLoad(); }
         else
         {
-            var (w, ms) = Protocol.Begin(Msg.Loaded);
-            w.Write(seq);
-            w.Write(frame);
-            Send(HostId, ms, true);
+            Send(HostId, new BarrierStepMessage(Msg.Loaded, seq, frame), true);
         }
         return true;
     }
@@ -2028,11 +1934,7 @@ internal sealed partial class Session
             Plugin.Log.LogInfo($"[barrier] load {seq}: reached at {r.Arrivals}; release at f{release}");
             foreach (var peer in _peers.Values.Where(RunsFrames))
             {
-                var (w, ms) = Protocol.Begin(Msg.LoadRelease);
-                w.Write(seq);
-                w.Write(release);
-                w.Write(timeBase);
-                Send(peer.Id, ms, true);
+                Send(peer.Id, new LoadReleaseMessage(seq, release, timeBase), true);
             }
             ScheduleLoadRelease(seq, release, timeBase);
             BeginDropInAtEntry(release);
@@ -2332,10 +2234,7 @@ internal sealed partial class Session
 
     private void SendPauseStatus(ulong to, int slot, bool paused)
     {
-        var (w, ms) = Protocol.Begin(Msg.PauseStatus);
-        w.Write((byte)slot);
-        w.Write(paused);
-        Send(to, ms, true);
+        Send(to, new PauseStatusMessage(slot, paused), true);
     }
 
     /// <summary>This PC's device kind (Assign Players found it): tell the others when it changes (display only).</summary>
@@ -2360,10 +2259,7 @@ internal sealed partial class Session
 
     private void SendDevice(ulong to, int slot, byte kind)
     {
-        var (w, ms) = Protocol.Begin(Msg.DeviceKind);
-        w.Write((byte)slot);
-        w.Write(kind);
-        Send(to, ms, true);
+        Send(to, new DeviceKindMessage(slot, kind), true);
     }
 
     /// <summary>
@@ -2378,8 +2274,7 @@ internal sealed partial class Session
     {
         if (IsHost || Phase != Phase.Running) return;
         Plugin.Log.LogInfo($"[localpause] f{Engine.AppliedFrame} asking the host to leave");
-        var (w, ms) = Protocol.Begin(Msg.LeaveRequest);
-        Send(HostId, ms, true);
+        Send(HostId, new SignalMessage(Msg.LeaveRequest), true);
     }
 
     /// <summary>Host: a guest asked to leave. Same as a drop-out, on a frame every PC can still schedule.</summary>
@@ -2398,10 +2293,7 @@ internal sealed partial class Session
         ApplySlotLeave(peer.Slot, frame);
         foreach (var other in _peers.Values)
         {
-            var (w, ms) = Protocol.Begin(Msg.SlotLeft);
-            w.Write(peer.Slot);
-            w.Write(frame);
-            Send(other.Id, ms, true);
+            Send(other.Id, new SlotLeftMessage(peer.Slot, frame), true);
         }
     }
 
@@ -2424,8 +2316,7 @@ internal sealed partial class Session
         var peer = _peers.Values.FirstOrDefault(p => p.Slot == slot && !Joining(p));
         if (peer == null) return;
         Plugin.Log.LogInfo($"[localpause] f{Engine.AppliedFrame} removing P{slot + 1}");
-        var (w, ms) = Protocol.Begin(Msg.Removed);
-        Send(peer.Id, ms, true);
+        Send(peer.Id, new SignalMessage(Msg.Removed), true);
         LeaveScheduled(peer);
     }
 
@@ -2440,15 +2331,10 @@ internal sealed partial class Session
             if (Joining(peer))
             {
                 // Not in the live run yet: nothing to keep in step with.
-                var (ws, mss) = Protocol.Begin(Msg.Stop);
-                ws.Write(reason);
-                Send(peer.Id, mss, true);
+                Send(peer.Id, new StopMessage(reason), true);
                 continue;
             }
-            var (w, ms) = Protocol.Begin(Msg.EndAt);
-            w.Write(frame);
-            w.Write(reason);
-            Send(peer.Id, ms, true);
+            Send(peer.Id, new EndAtMessage(frame, reason), true);
         }
         Engine.EndAt(frame, () => EndSessionDeterministic(reason));
     }
@@ -2546,11 +2432,7 @@ internal sealed partial class Session
                 string names = PlayerNames.List(joining);
                 foreach (var peer in _peers.Values.Where(p => !Joining(p)))
                 {
-                    var (w, ms) = Protocol.Begin(Msg.DropInSave);
-                    w.Write(_dropInSaveFrame);
-                    w.Write(PlayerNames.Pack(joining));
-                    w.Write(false);
-                    Send(peer.Id, ms, true);
+                    Send(peer.Id, new DropInSaveMessage(_dropInSaveFrame, PlayerNames.Pack(joining), false), true);
                 }
                 int at = _dropInSaveFrame;
                 Engine.Schedule(at, () => SaveForDropIn(at));
@@ -2623,11 +2505,7 @@ internal sealed partial class Session
         string names = PlayerNames.List(joining);
         foreach (var peer in _peers.Values.Where(p => !Joining(p)))
         {
-            var (w, ms) = Protocol.Begin(Msg.DropInSave);
-            w.Write(release);
-            w.Write(PlayerNames.Pack(joining));
-            w.Write(true);
-            Send(peer.Id, ms, true);
+            Send(peer.Id, new DropInSaveMessage(release, PlayerNames.Pack(joining), true), true);
         }
         Engine.HoldPlayers(release);
         _dropIn = DropInStep.Saving;
@@ -2691,11 +2569,7 @@ internal sealed partial class Session
         foreach (var peer in _peers.Values.Where(p => !Joining(p)))
         {
             Joins.FilesSent(peer.Id, _transferId);
-            var (w, ms) = Protocol.Begin(Msg.AreaFiles);
-            w.Write(_transferId);
-            w.Write(files.Count);
-            foreach (var (name, data) in files) { w.Write(name); w.WriteBytes(data); }
-            Send(peer.Id, ms, true);
+            Send(peer.Id, new AreaFilesMessage(_transferId, files), true);
         }
         Toast.Show("Returning to the area start…");
         Plugin.Log.LogInfo($"[return] f{Engine.AppliedFrame}: back to the area entry at f{_return.L} (autosave {_return.Slot}, party {_return.Party}); joining: {string.Join(", ", joiners.Select(p => p.Name))}");
@@ -2742,9 +2616,7 @@ internal sealed partial class Session
         Engine.ReleasePlayers(at);
         foreach (var peer in _peers.Values.Where(p => !Joining(p)))
         {
-            var (w, ms) = Protocol.Begin(Msg.PlayersRelease);
-            w.Write(at);
-            Send(peer.Id, ms, true);
+            Send(peer.Id, new PlayersReleaseMessage(at), true);
         }
         Plugin.Log.LogInfo($"[dropin] f{Engine.AppliedFrame} stopped before the reload ({why}); players released after f{at}");
         Joins.ReloadCancelled();
@@ -2903,8 +2775,7 @@ internal sealed partial class Session
         foreach (var peer in _peers.Values.Where(p => slots.Contains(p.Slot)))
         {
             peer.LastInputFrame = -1;
-            var (w, ms) = Protocol.Begin(Msg.DropInAbort);
-            Send(peer.Id, ms, true);
+            Send(peer.Id, new SignalMessage(Msg.DropInAbort), true);
         }
         Toast.Show($"{PlayerNames.List(_peers.Values.Where(p => slots.Contains(p.Slot)).Select(p => p.Name).ToList())} will join after this");
     }
@@ -3050,10 +2921,7 @@ internal sealed partial class Session
         // this one playing already.)
         foreach (var p in _peers.Values.Where(RunsFrames))
         {
-            var (w, ms) = Protocol.Begin(Msg.Merge);
-            w.Write(at);
-            w.Write(peer.Slot);
-            Send(p.Id, ms, true);
+            Send(p.Id, new MergeMessage(at, peer.Slot), true);
         }
         Engine.AddSlot(peer.Slot, at);
         int slot = peer.Slot;
@@ -3140,9 +3008,7 @@ internal sealed partial class Session
         Status = Rejoining ? "Rejoining the party…" : "Joining the party…";
         if (!GameBridge.ReloadInPlace(saveSlot, true, party.Leader, party.Angle))
         {
-            var (w, ms) = Protocol.Begin(Msg.CatchUpFailed);
-            w.Write("could not load the area entry save");
-            Send(HostId, ms, true);
+            Send(HostId, new CatchUpFailedMessage("could not load the area entry save"), true);
             _guest.JoinStopped();
             if (_guest.Rejoin) { RejoinFallBack("couldn't catch up"); return; }
             StopLockstep("couldn't catch up");
@@ -3203,9 +3069,7 @@ internal sealed partial class Session
         c.Live = true;
         EndCatchUpFastForward();
         Plugin.Log.LogInfo($"[catchup] caught up at f{Engine.AppliedFrame} after {now - c.Since:F1} s ({Sync.Checks} state checks, {Sync.Corrections} corrections)");
-        var (w, ms) = Protocol.Begin(Msg.CaughtUp);
-        w.Write(Engine.AppliedFrame);
-        Send(HostId, ms, true);
+        Send(HostId, new CaughtUpMessage(Engine.AppliedFrame), true);
     }
 
     private readonly List<Camera> _ffCameras = new();
@@ -3246,6 +3110,8 @@ internal sealed partial class Session
     }
 
     // ------------------------------------------------------------------ helpers
+
+    private void Send(ulong to, IMessage message, bool reliable) => Send(to, Protocol.Encode(message), reliable);
 
     private void Send(ulong to, MemoryStream ms, bool reliable)
     {

@@ -120,8 +120,7 @@ internal sealed partial class Session
             {
                 if (peer == null) break;
                 Plugin.Log.LogInfo($"[catchup] {peer.Name}: replay stopped; joins by a reload");
-                var (w, ms) = Protocol.Begin(Msg.DropInAbort);
-                Send(peer.Id, ms, true);
+                Send(peer.Id, new SignalMessage(Msg.DropInAbort), true);
                 break;
             }
 
@@ -129,9 +128,7 @@ internal sealed partial class Session
             {
                 if (peer == null) break;
                 Plugin.Log.LogInfo($"[session] refusing {peer.Name}: {a.Text}");
-                var (w, ms) = Protocol.Begin(Msg.Reject);
-                w.Write(a.Text);
-                Send(peer.Id, ms, true);
+                Send(peer.Id, new RejectMessage(a.Text), true);
                 break;
             }
 

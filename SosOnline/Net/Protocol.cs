@@ -67,6 +67,15 @@ internal static class Protocol
         return (w, ms);
     }
 
+    /// <summary>A message as it goes on the wire: its type byte, then its fields.</summary>
+    public static MemoryStream Encode(IMessage message)
+    {
+        var (w, ms) = Begin(message.Type);
+        message.Write(w);
+        w.Flush();
+        return ms;
+    }
+
     public static void WriteBytes(this BinaryWriter w, byte[] data)
     {
         w.Write(data.Length);
