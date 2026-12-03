@@ -20,7 +20,25 @@ console_off() {
   fi
 }
 
+# wait_loaded PORT MARKER: waits (up to 60 s) until the instance on PORT has written its log-PORT.txt after MARKER was
+# made: its plugin is past reading and saving BepInEx/config/sosonline.coop.cfg. Two instances loading the plugin in the
+# same moment fight over that file, and the loser runs as a plain game, without its test flags.
+wait_loaded() {
+  local log="$GAME/BepInEx/SosOnline/log-$1.txt" marker=$2 t=0
+  while ! [ "$log" -nt "$marker" ] && [ $t -lt 300 ]; do sleep 0.2; t=$((t+1)); done
+  [ "$log" -nt "$marker" ] || echo "launch.sh: the instance on port $1 wrote no log in 60 s" >&2
+  rm -f "$marker"
+}
+
 start_game() {
+  local port= a0
+  for a0 in "$@"; do case "$a0" in --sosonline-udp=*) port=${a0#--sosonline-udp=} ;; esac; done
+  local marker; marker="$(mktemp)"; sleep 1  # -nt compares whole seconds on some file systems
+  _start_game "$@" || { rm -f "$marker"; return 1; }
+  if [ -n "$port" ]; then wait_loaded "$port" "$marker"; else rm -f "$marker"; fi
+}
+
+_start_game() {
   local index=$1; shift
   GAME_PID=
   bash "$LAUNCH_TESTS/display-prefs.sh" ensure
