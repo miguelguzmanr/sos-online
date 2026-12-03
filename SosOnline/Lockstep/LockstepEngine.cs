@@ -501,7 +501,7 @@ internal sealed class LockstepEngine
         // 3. Apply.
         InputOverride.SetFrame(Frame > HoldPlayersAfter && Frame <= HoldPlayersUntil ? HeldFrame(_frames[Frame]) : _frames[Frame]);
         AppliedFrame = Frame;
-        GameClock.Tick();
+        GameClock.Tick(Frame);
         _times[Frame] = UnityEngine.Time.time;
         _times.Remove(Frame - HistoryFrames);
         // Reseed every frame: whatever consumed UnityEngine.Random a variable number of times last frame

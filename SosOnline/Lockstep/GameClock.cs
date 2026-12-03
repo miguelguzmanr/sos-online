@@ -284,7 +284,7 @@ internal static class GameClock
     /// <returns>True if time was running and is held from now on.</returns>
     public static bool HoldForLoad()
     {
-        if (!Enabled || _holding) return false;
+        if (!Enabled || _holding || _loadTimeFreed) return false;
         try
         {
             UnityEngine.Time.captureDeltaTime = HoldStep;
@@ -315,11 +315,39 @@ internal static class GameClock
     }
 
     /// <summary>Lockstep applied a frame (every PC, once per frame).</summary>
-    public static void Tick()
+    public static void Tick(int frame)
     {
         // The stretched step lasts one frame; restored by SetBase, or here if no release followed.
         if (_aligning && ++_alignTicks > 1) { _aligning = false; UnityEngine.Time.captureDeltaTime = Step; }
         if (_ticking) _unscaled += Step;
+        WatchLoad(frame);
+    }
+
+    /// <summary>Frames a level load may hold game time, counted from the frame it started.</summary>
+    public const int LoadTimeLimit = 600;
+    private static int _loadStart = -1;
+    private static bool _loadTimeFreed;
+
+    /// <summary>
+    /// Some level loads only reach their end once game time has passed: the Mines from the autosave by the entrance,
+    /// and the cutscene after Malkomud, waited about 0.1 s of game time, so with time held they never ended and every
+    /// PC sat on the loading screen (2026-12-02). A load still going <see cref="LoadTimeLimit"/> frames after it
+    /// started lets game time run, at the usual step, until its release. Every PC starts a load on the same lockstep
+    /// frame (synced input), so every PC lets time run on the same frame and the PCs stay alike; a PC whose scenes
+    /// load only after that frame no longer holds time for this load.
+    /// </summary>
+    private static void WatchLoad(int frame)
+    {
+        bool loading;
+        try { loading = SosOnline.Game.GameBridge.LoadingLevel; } catch { loading = false; }
+        if (!loading) { _loadStart = -1; _loadTimeFreed = false; return; }
+        if (_loadStart < 0) _loadStart = frame;
+        if (_loadTimeFreed || frame - _loadStart < LoadTimeLimit) return;
+        _loadTimeFreed = true;
+        Plugin.Log.LogWarning($"[clock] f{frame}: the level load from f{_loadStart} hasn't ended; game time runs until its release");
+        if (!_holding) return;
+        ReleaseScale();
+        if (!_aligning) try { UnityEngine.Time.captureDeltaTime = Step; } catch { }
     }
 
     /// <summary>Lockstep stopped: unscaled time follows the wall clock again, from where the session clock is.</summary>

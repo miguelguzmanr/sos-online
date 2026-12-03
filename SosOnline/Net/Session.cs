@@ -549,10 +549,14 @@ internal sealed partial class Session
 
     private int AutoDelay()
     {
-        // One-way latency plus jitter headroom, in 60 Hz frames. Lowered from 4 to 2 (~33 ms floor) after GameClock,
-        // physics phase alignment, and load/level-up/additive barriers eliminated the earlier low-delay desyncs.
-        float rtt = _peers.Count == 0 ? 0 : _peers.Values.Max(p => p.RttMs);
-        int frames = (int)Math.Ceiling((rtt * 0.5f + 15f) / (1000f / 60f));
+        // The longest path an input travels, plus jitter headroom, in 60 Hz frames. Lowered from 4 to 2 (~33 ms floor)
+        // after GameClock, physics phase alignment, and load/level-up/additive barriers eliminated the earlier
+        // low-delay desyncs. With two guests, one guest's input reaches the other through the host: both one-way
+        // trips plus the host's frame before it relays. Counting only one trip gave 2 frames at 32 ms of ping, and
+        // three players over Steam ran at 50 fps the whole evening, the guests shown as waiting (2026-12-02).
+        var rtts = _peers.Values.Select(p => p.RttMs).OrderByDescending(r => r).ToList();
+        float path = rtts.Count == 0 ? 0 : rtts.Count == 1 ? rtts[0] * 0.5f : (rtts[0] + rtts[1]) * 0.5f + 1000f / 60f;
+        int frames = (int)Math.Ceiling((path + 15f) / (1000f / 60f));
         return Math.Clamp(frames, MinAutoDelay, 15);
     }
 
