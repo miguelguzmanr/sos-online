@@ -171,7 +171,6 @@ internal sealed partial class Session
     private double _nextHello, _nextPing, _nextLobbyPoll;
     private int _transferId;
     private int _expectedFiles, _receivedFiles;
-    private bool _awaitingMirrorReload;
     private int _startSlot;
     private bool _startAuto;
     private int _desyncNotifiedFrame = -1;
@@ -321,34 +320,29 @@ internal sealed partial class Session
         return ids;
     }
 
-    /// <summary>Guest only: we were admitted mid-session and wait to drop in.</summary>
-    public bool WaitingForResync { get; private set; }
-    /// <summary>Guest: the host hasn't let this PC in yet (its join mode is Ask).</summary>
-    private bool _askedToJoin;
-
     /// <summary>
-    /// Guest: this PC left the run to re-sync and waits to drop in again. Its own copy of the game is out of step (in a
-    /// battle, nobody can even act: the turn belongs to a player whose controller isn't here), so a screen covers it
-    /// until the drop-in, with Esc to leave the session instead. A guest once had to force-quit here (2026-11-15).
+    /// Guest: this PC left the run to re-sync and waits to drop in again (<see cref="GuestJoin.AwaitingRejoin"/>). Its
+    /// own copy of the game is out of step (in a battle, nobody can even act: the turn belongs to a player whose
+    /// controller isn't here), so a screen covers it until the drop-in, with Esc to leave the session instead. A guest
+    /// once had to force-quit here (2026-11-15).
     /// </summary>
-    public bool ResyncWaiting { get; private set; }
+    public bool ResyncWaiting => _guest.AwaitingRejoin;
 
     /// <summary>
     /// Guest: this catch-up is a re-sync (it left the run out of sync and rejoins by replaying the area log). If the
     /// replay fails it goes back to <see cref="ResyncWaiting"/>, and drops in by a reload once the game allows saving.
     /// </summary>
-    public bool Rejoining { get; private set; }
+    public bool Rejoining => _guest.ReplayingRejoin;
 
-    /// <summary>Guest: a re-sync by replay failed (<paramref name="why"/>); wait for a reload in place instead, as before.</summary>
+    /// <summary>
+    /// Guest: a re-sync by replay failed (<paramref name="why"/>; the tracker already waits to rejoin); wait for a
+    /// reload in place instead, as before. This PC's game is kept as it is for the reload (no return to solo).
+    /// </summary>
     private void RejoinFallBack(string why)
     {
         Plugin.Log.LogWarning($"[resync] rejoining by replay failed ({why}); waiting to rejoin with a reload");
-        Rejoining = false;
-        _resyncing = true; // keeps this PC's game as it is for the reload (no return to solo)
         StopLockstep(why);
         GameBridge.ClearMenusAndPause();
-        WaitingForResync = true;
-        ResyncWaiting = true;
         Status = "Waiting for the host's save to rejoin…";
     }
 
@@ -619,7 +613,9 @@ internal sealed partial class Session
     /// <param name="joining">Still joining, so never in this co-op: its end isn't news, the title screen is.</param>
     private void GuestWaitsAtTitle(bool joining = false)
     {
-        WaitingForResync = ResyncWaiting = false;
+        // A PC waiting to rejoin kept its game for the reload: it plays alone again (the host's next start takes it).
+        if (_guest.AwaitingRejoin && !Engine.Running) ReturnToSolo();
+        _guest.BackAtTitle();
         Status = $"Connected as P{LocalSlot + 1}. Waiting for the host to start…";
         string host = string.IsNullOrEmpty(SlotName[0]) ? "the host" : SlotName[0];
         Toast.Show(joining ? $"{(host == "the host" ? "The host" : host)} went to the title screen. Waiting for them to start…"
@@ -851,6 +847,7 @@ internal sealed partial class Session
         // Catch-ups move on, and players reaching their leave frame leave (or rejoin, out of sync).
         if (IsHost && Phase == Phase.Running) Carry(Joins.Tick(Engine.AppliedFrame));
         UpdateCatchUpJoiner();
+        LogGuestJoin();
         if (IsHost && Phase == Phase.Running) { TryReleaseLoad(); TryReleaseLevelUp(); TryReleaseAdditive(); }
         if (Engine.Running) AdditiveBarrier.Update();
 
@@ -871,11 +868,12 @@ internal sealed partial class Session
             Send(HostId, ms, true);
             Plugin.Log.LogInfo($"[return] area entry save loaded (transfer {_transferId})");
         }
-        if (_awaitingMirrorReload && SaveMirror.ReloadDone && !GameBridge.AtTitleScreen && !_readyAnywhere)
+        bool loadingFiles = _guest.State == GuestJoinState.LoadingFiles;
+        if (loadingFiles && SaveMirror.ReloadDone && !GameBridge.AtTitleScreen && !_readyAnywhere)
             Status = "Ready! Go to the title screen to start.";
-        if (_awaitingMirrorReload && SaveMirror.ReloadDone && GameBridge.Booted && (_readyAnywhere || GameBridge.AtTitleScreen))
+        if (loadingFiles && SaveMirror.ReloadDone && GameBridge.Booted && (_readyAnywhere || GameBridge.AtTitleScreen))
         {
-            _awaitingMirrorReload = false;
+            _guest.FilesLoaded();
             var (w, ms) = Protocol.Begin(Msg.Ready);
             w.Write(_transferId);
             w.Write(GameClock.Now);
@@ -1163,31 +1161,31 @@ internal sealed partial class Session
             case Msg.Welcome:
             {
                 LocalSlot = r.ReadInt32();
-                WaitingForResync = r.ReadBoolean();
+                bool joining = r.ReadBoolean(); // a co-op is running that we join
                 bool asking = r.ReadBoolean();
                 _hostTakesBack = r.ReadBoolean();
                 if (_reconnectUntil >= 0) { Plugin.Log.LogInfo("[session] reconnected to the host"); StopReconnecting(null); }
                 if (!_peers.ContainsKey(HostId))
                     _peers[HostId] = new Peer { Id = HostId, Slot = 0, Name = Transport.Describe(HostId), LastHeard = Now };
                 string host = SlotName[0] ?? Transport.Describe(HostId);
-                if (Phase == Phase.Lobby && WaitingForResync)
+                if (Phase == Phase.Lobby && joining)
                 {
                     // Sent again when the host lets this PC in.
-                    if (_askedToJoin && !asking) { Toast.Show($"{host} let you in. You'll join in the next area."); Plugin.Log.LogInfo("[session] the host let this PC in"); }
+                    if (_guest.State == GuestJoinState.WaitingForApproval && !asking) { Toast.Show($"{host} let you in. You'll join in the next area."); Plugin.Log.LogInfo("[session] the host let this PC in"); }
                     Status = asking ? $"Waiting for {host} to let you in…" : $"{host} is playing. You'll join in the next area.";
                 }
                 if (Phase == Phase.Connecting)
                 {
                     Phase = Phase.Lobby;
                     Status = asking ? $"Waiting for {host} to let you in…"
-                        : WaitingForResync ? $"Connected as P{LocalSlot + 1}. You'll join in the next area."
+                        : joining ? $"Connected as P{LocalSlot + 1}. You'll join in the next area."
                         : $"Connected as P{LocalSlot + 1}. Waiting for the host to start…";
                     Toast.Show(asking ? $"Asked {host} to let you in"
-                        : WaitingForResync ? $"Waiting in {host}'s game. You'll join in the next area."
+                        : joining ? $"Waiting in {host}'s game. You'll join in the next area."
                         : $"Joined {host}'s game as P{LocalSlot + 1}");
                     Plugin.Log.LogInfo($"[session] welcomed as slot {LocalSlot}{(asking ? ", waiting for the host to let this PC in" : "")}");
                 }
-                _askedToJoin = asking;
+                _guest.Welcomed(asking, joining);
                 break;
             }
             case Msg.LogReceived:
@@ -1242,7 +1240,7 @@ internal sealed partial class Session
                 if (id != _transferId) { _transferId = id; SaveMirror.BeginReceive(); _receivedFiles = 0; }
                 if (!GameBridge.AtTitleScreen && !_readyAnywhere) Status = "The host is starting. Go to the title screen!";
                 SaveMirror.SetActiveAndReload(true);
-                _awaitingMirrorReload = true;
+                _guest.FilesArrived();
                 Phase = Phase.AwaitingReady;
                 Plugin.Log.LogInfo($"[session] mirrored {_receivedFiles}/{_expectedFiles} save files");
                 break;
@@ -1260,6 +1258,7 @@ internal sealed partial class Session
                 ReadRules(r);
                 DlcGate.Apply(dlc, 0);
                 BeginLockstep(seed, delay, occupied, 0, null, timeBase, () => GameBridge.EnterGameFromSlot(slot, auto));
+                _guest.Started();
                 break;
             }
             case Msg.DropIn:
@@ -1291,16 +1290,16 @@ internal sealed partial class Session
                     _joinTries = 0;
                     Status = "Playing co-op.";
                     Toast.Show(Rejoining ? "Welcome back!" : "You're in! Joining the party…");
-                    Rejoining = false;
+                    _guest.Merged();
                 }
                 break;
             }
             case Msg.DropInAbort:
                 if (Phase != Phase.Running) break;
                 Plugin.Log.LogInfo($"[dropin] postponed by the host at f{Engine.AppliedFrame}");
-                if (Rejoining) { RejoinFallBack("joining was postponed"); break; }
+                _guest.JoinStopped();
+                if (_guest.Rejoin) { RejoinFallBack("joining was postponed"); break; }
                 StopLockstep("joining was postponed");
-                WaitingForResync = true;
                 Status = "Joining after the battle or loading ends…";
                 Toast.Show(Status);
                 break;
@@ -1630,7 +1629,6 @@ internal sealed partial class Session
         BattleTurns.Reset();
         TeamTiming.Reset();
         LevelUps.Reset();
-        _resyncing = false;
         _soloRestored = false;
         _soloLeavesPending = false;
         _desyncNotifiedFrame = -1;
@@ -1675,8 +1673,6 @@ internal sealed partial class Session
         _nextJoinTry = 0;
         _joinTries = 0;
         _reloadSpawn = null;
-        WaitingForResync = false;
-        ResyncWaiting = false;
         Engine.Start(LocalSlot, IsHost, occupied, delay, seed, startFrame);
         Engine.Hold = HoldFrame;
         if (playerIndex != null)
@@ -1731,11 +1727,12 @@ internal sealed partial class Session
         TeamTiming.Reset();
         TimingCompensation.Reset();
         LevelUps.Reset();
-        // A guest that re-syncs drops in again by a reload; anyone else plays alone from here.
-        if (!_resyncing) ReturnToSolo();
+        // A guest that re-syncs drops in again by a reload; anyone else plays alone from here. A guest still out of
+        // sync when co-op stops won't rejoin: it plays alone too.
+        if (IsHost || !_guest.AwaitingRejoin) ReturnToSolo();
         try { GameBridge.Input?.AutoAssignUnassignedControllers(); } catch { }
         if (InSession) Phase = Phase.Lobby;
-        if (!IsHost) return;
+        if (!IsHost) { _guest.CoopStopped(); return; }
         // A friend still joining (waiting, or catching up) when co-op stopped is simply in the lobby now: the next
         // start takes them like everyone else. Left marked as joining, their input was ignored and that start stood
         // still waiting for it. Players leaving are gone.
@@ -1861,19 +1858,19 @@ internal sealed partial class Session
             var (w, ms) = Protocol.Begin(Msg.CatchUpFailed);
             w.Write(Sync.LastDesyncReason ?? "");
             Send(HostId, ms, true);
-            if (Rejoining) { RejoinFallBack("out of sync while joining"); return; }
+            _guest.JoinStopped();
+            if (_guest.Rejoin) { RejoinFallBack("out of sync while joining"); return; }
             StopLockstep("out of sync while joining");
-            WaitingForResync = true;
             Status = "Reloading to join…";
             return;
         }
         if (Sync.Desynced && _desyncNotifiedFrame < 0 && !(TestHarness.TryArg("noresync", out _) && !IsHost))
         {
             _desyncNotifiedFrame = frame;
-            if (!IsHost && !_resyncing)
+            if (!IsHost && !_guest.Rejoin)
             {
                 // Recover: leave on a frame the host picks, then drop in again with a reload in place (Stage 2).
-                _resyncing = true;
+                _guest.WentOutOfSync();
                 Plugin.Log.LogWarning($"[resync] f{frame} this PC diverged ({Sync.LastDesyncReason}); asking the host to re-sync");
                 SaveBackup.SnapshotSession("desync");
                 var (w, ms) = Protocol.Begin(Msg.ResyncRequest);
@@ -2137,7 +2134,7 @@ internal sealed partial class Session
 
     // ------------------------------------------------------------------ Stage 1: co-op from the host's own game
 
-    private bool _hadGuests, _resyncing;
+    private bool _hadGuests;
     private double _lastUpdate;
     private double _nextAutoOpen;
 
@@ -2466,13 +2463,12 @@ internal sealed partial class Session
     /// <summary>Our own slot reached its leave frame: keep playing solo from here.</summary>
     private void OnLeftSession()
     {
-        if (_resyncing)
+        if (!IsHost) _guest.LeftRun();
+        if (!IsHost && _guest.AwaitingRejoin)
         {
             // Not leaving: the host puts us back in the queue and we drop in again with its next autosave.
             AfterLockstep();
             GameBridge.ClearMenusAndPause();
-            WaitingForResync = true;
-            ResyncWaiting = true;
             Status = "Waiting for the host's save to rejoin…";
             Plugin.Log.LogInfo("[resync] left the run; waiting to drop in again");
             return;
@@ -2863,9 +2859,9 @@ internal sealed partial class Session
         var rules = Rules.Read(r);
         if (Phase == Phase.Running) return;
         rules.Apply();
-        _awaitingMirrorReload = false;
         Plugin.Log.LogInfo($"[dropin] joining at f{at}, reload slot {saveSlot}, spawn {spawn}");
         BeginLockstep(seed, delay, occupied, at, playerIndex, double.NaN, () => { DlcGate.Apply(dlc, at); ReloadInPlace(at, saveSlot, spawn, timeBase); });
+        _guest.Started();
         // The others hold still up to the join frame; so does this PC on it.
         Engine.HoldPlayers(at - 1, at);
     }
@@ -3106,14 +3102,13 @@ internal sealed partial class Session
         BattleTurns.SetRule(rules.OwnTurns);
         decisions.ApplyEntry();
         int delay = decisions.Entry(new InputDelayEvent(Engine.Delay)).Delay;
-        _awaitingMirrorReload = false;
-        bool rejoin = ResyncWaiting || _resyncing;
+        bool rejoin = _guest.Rejoin; // left the run out of sync (still loading the files, or waiting)
         Plugin.Log.LogInfo($"[catchup] start at f{L} (load {seq}, clock {clockBase:R}), {live - L} frames behind; save slot {saveSlot}, playing {string.Join(",", playing.Select(s => $"P{s + 1}"))}, party {party}{(rejoin ? "; rejoining after a divergence" : "")}");
 
         // The session's DLC hasn't changed since L: a joiner that would narrow it is never sent a catch-up.
         DlcGate.Apply(dlc, L);
         BeginLockstep(seed, delay, occupied, L, playerIndex, double.NaN, () => { });
-        Rejoining = rejoin;
+        _guest.CatchUpStarted();
         // Its own slot may have been in the session since before L (a re-sync): that slot's input is the logged one.
         Engine.Observer = true;
         _autoJoin = false; // not in the session until the merge
@@ -3156,9 +3151,9 @@ internal sealed partial class Session
             var (w, ms) = Protocol.Begin(Msg.CatchUpFailed);
             w.Write("could not load the area entry save");
             Send(HostId, ms, true);
-            if (Rejoining) { RejoinFallBack("couldn't catch up"); return; }
+            _guest.JoinStopped();
+            if (_guest.Rejoin) { RejoinFallBack("couldn't catch up"); return; }
             StopLockstep("couldn't catch up");
-            WaitingForResync = true;
         }
     }
 
@@ -3276,10 +3271,11 @@ internal sealed partial class Session
 
     private void Reset()
     {
-        if (_resyncing && !Engine.Running) { _resyncing = false; ReturnToSolo(); }
+        if (_guest.AwaitingRejoin && !Engine.Running) ReturnToSolo();
         _peers.Clear();
         _joins = null;
         _joinSeen.Clear();
+        _guest.Left();
         Role = Role.None;
         _hostTakesBack = false;
         HostView = null;
@@ -3290,7 +3286,6 @@ internal sealed partial class Session
         _closeAt = -1;
         _leaveAt = -1;
         _nextHello = _nextPing = _nextLobbyPoll = 0;
-        _awaitingMirrorReload = false;
         _dropIn = DropInStep.None;
         _return = null;
         _awaitingReturnReload = false;
@@ -3300,9 +3295,6 @@ internal sealed partial class Session
         _reloadSpawn = null;
         _readyAnywhere = false;
         _autoJoin = false;
-        WaitingForResync = false;
-        ResyncWaiting = false;
-        Rejoining = false;
         LocalSlot = 0;
         Array.Clear(SlotPeer);
         Array.Clear(SlotName);

@@ -63,7 +63,7 @@ namespace SosOnline;
 ///   --sosonline-teamtiming=MODE   the host's Team Timing: original, hitsonly or none
 ///   --sosonline-teamtimingat=F:MODE  the host changes Team Timing to MODE on frame F, as from its pause screen
 ///   --sosonline-oncatchup=N:ACTION,…  host: N frames after a joiner starts replaying its catch-up, ACTION
-///                                 (teamtiming:MODE, teambonus:0|1, turncmd:1|2), as from its pause screen
+///                                 (teamtiming:MODE, teambonus:0|1, turncmd:1|2, end:1), as from its pause screen
 ///   --sosonline-joinmode=M        the host's Join Mode: ask, auto or catchup (test runs default to catchup)
 ///   --sosonline-pauseopen=F,...   open this PC's own pause screen on frame F and log its entries
 ///   --sosonline-totitle=F         the game's open pause menu chooses Return to title on frame F (every instance)
@@ -646,7 +646,7 @@ internal static class TestHarness
     /// <summary>Called from the plugin's Update.</summary>
     private static bool _xrefDone, _connectedOnce;
 
-    private static bool _sawLockstep;
+    private static bool _sawLockstep, _wasGuest;
     private static int _quitAtUnityFrame = -1;
     private static bool _netDropped;
     private static IntPtr _turnActor;
@@ -670,9 +670,12 @@ internal static class TestHarness
             _runEndCounted = false;
             return;
         }
-        // Never in a session (a joiner that found no host): give up after a few minutes.
+        // Never in a session (a joiner that found no host): give up after a few minutes. A joiner the host welcomed
+        // and then let go before it played (co-op ended while it was joining) quits as after a session.
         if (!_sawLockstep)
         {
+            if (Session.Instance.Role == Net.Role.Guest && Session.Instance.Phase is Phase.Lobby or Phase.AwaitingReady) _wasGuest = true;
+            else if (_wasGuest) { Plugin.Log.LogInfo("[test] out of the host's session before playing; quitting"); Application.Quit(); _quitFrame = -1; return; }
             if (Time.realtimeSinceStartup > 300) { Plugin.Log.LogWarning("[test] no session after 300 s; quitting"); Application.Quit(); _quitFrame = -1; }
             return;
         }
@@ -1391,7 +1394,7 @@ internal static class TestHarness
 
     /// <summary>
     /// --sosonline-oncatchup=N:ACTION,…: on the host, N frames after a joiner starts replaying its catch-up, a host
-    /// decision as from its pause screen: teamtiming:MODE, teambonus:0|1 or turncmd:1|2. Hits the window between the
+    /// decision as from its pause screen: teamtiming:MODE, teambonus:0|1, turncmd:1|2, or end:1 (End Co-op). Hits the window between the
     /// catch-up going out and the merge, which a fixed frame can't.
     /// </summary>
     private static void OnCatchUpActions(Session session, int frame)
@@ -1418,6 +1421,9 @@ internal static class TestHarness
                     break;
                 case "turncmd" when byte.TryParse(parts[2], out byte cmd):
                     session.TurnCommand(cmd);
+                    break;
+                case "end":
+                    session.EndSessionScheduled("the host ended it");
                     break;
                 default:
                     Plugin.Log.LogWarning($"[test] oncatchup: can't read {item}");

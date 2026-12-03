@@ -63,6 +63,7 @@ run save-p2 env SAVER=guest QUIT=1500 bash tests/save-sync.sh --sosonline-saveat
 run resync env DIVERGE=1600 QUIT=9500 EXTRA="--sosonline-encounter=1500 --sosonline-bot --sosonline-lag=20 --sosonline-jitter=25" bash tests/resync.sh
 run catchup-decisions bash tests/catchup-decisions.sh
 run rejoin-after-join bash tests/rejoin-after-join.sh
+for c in approval return endmidjoin; do run host-$c bash tests/host-joins.sh $c; done
 run battle-live bash tests/battle-live.sh
 run dropin-catchup bash tests/dropin.sh
 run dropin-reload env HOSTFLAGS=--sosonline-nocatchup JOINFLAGS=--sosonline-nocatchup bash tests/dropin.sh

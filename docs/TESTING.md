@@ -4,7 +4,7 @@ The test scripts, their flags and how runs stay in the background. The rules eve
 
 ## Unit tests
 
-`SosOnline.Tests\` (xUnit, net6.0) tests the modules that use no game types, compiling their source files directly (the plugin itself needs the game's interop assemblies). Today that is `Net/ScheduledEvents.cs`: a replay gives the same schedule as live play, encode/decode round trips, the trim at area entry, who receives a decision (a joiner replaying included), late events, and what a drop-in gets. And `Net/JoinTracker.cs`: one test per drop-in path (catch-up, reload in place with Approval and Auto, return to the area start, postponed and cancelled reloads, re-syncs and their hold, leaving, co-op stopping, which save transfer counts). No game, no game folder:
+`SosOnline.Tests\` (xUnit, net6.0) tests the modules that use no game types, compiling their source files directly (the plugin itself needs the game's interop assemblies). Today that is `Net/ScheduledEvents.cs`: a replay gives the same schedule as live play, encode/decode round trips, the trim at area entry, who receives a decision (a joiner replaying included), late events, and what a drop-in gets. And `Net/JoinTracker.cs`: one test per drop-in path (catch-up, reload in place with Approval and Auto, return to the area start, postponed and cancelled reloads, re-syncs and their hold, leaving, co-op stopping, which save transfer counts). And `Net/GuestJoin.cs`, the guest's side: a start from the title screen, catch-up, reload, approval, a failed replay, a postponed reload, a rejoin by replay and by reload, leaving, co-op stopping mid-replay or out of sync, the title screen, a welcome during the run. No game, no game folder:
 
 ```powershell
 dotnet test SosOnline.Tests
@@ -23,6 +23,7 @@ dotnet test SosOnline.Tests
 | `tests/battle-map.sh`, `tests/map-results.sh` | Maps the game's timed-hit and block grading: one run per press offset. |
 | `tests/battle-live.sh` | Two instances, a battle on both from frame 1500: prints the guest's corrections and mismatches (finding 8). |
 | `tests/dropin.sh` | Three instances: a third player joins 30 s in (`JOIN_DELAY`). `HOSTFLAGS`/`JOINFLAGS` add flags, e.g. `--sosonline-nocatchup` (reload in place), `--sosonline-loadatjoin`, `--sosonline-play=0` (join from its own game). Reloads join anywhere (`--sosonline-dropinanywhere`) unless `DOOR=F`: then at a synced test door on frame F. Compares both guests' states with the host's. |
+| `tests/host-joins.sh` | The host's join decisions no other test reaches, each a `tests/dropin.sh` run: `approval` (Join Mode Approval; the host lets the joiner in from its pause screen), `return` (a reload joiner with no area entry ahead; the host chooses Return to Area Start), `endmidjoin` (the host ends co-op 60 frames into the joiner's catch-up replay). Prints both join trackers' states, the pause screen choices and the drop-in checks. `tests/dropin.sh` takes `HOSTONLY` (flags for the host alone) and `ANYWHERE=0` (no area entry for a reload joiner) for these. Postponed reloads are covered by the sweep's `dropin-loadatjoin`. |
 | `tests/dropin-two.sh` | Host alone, then two joiners in one area; both catch up from the same area entry. With `DOOR=F`, a short `JOIN2_DELAY` and reloads (as in the sweep's `dropin-two-door`), both are waiting at a synced test door and join with one reload. |
 | `tests/stage1.sh` | The host plays its own save with the lobby open; guest A joins, leaves from the pause screen (co-op to solo), guest B joins later. |
 | `tests/menu-status.sh` | Pause screen and menu notice while a third player catches up. |
@@ -81,7 +82,7 @@ Session flags:
 | `--sosonline-soundprobe` | Logs every Wwise event the game posts (`[sound] f… Play_SELECT`). |
 | `--sosonline-titleoptions=press` | Title screen: the game's own Options gets presses through the input override (next and previous tab, up, down, Back), logging its selection each second; with `--sosonline-soundprobe`, which sounds it plays. `=tree` logs its layout and its Video toggles instead. |
 | `--sosonline-turncmd=F:1\|2,…` | The host takes over (1) or passes (2) the current battle turn on frame F. |
-| `--sosonline-oncatchup=N:ACTION,…` | Host: N frames after a joiner starts replaying its catch-up, `teamtiming:MODE`, `teambonus:0\|1` or `turncmd:1\|2`, as from its pause screen. |
+| `--sosonline-oncatchup=N:ACTION,…` | Host: N frames after a joiner starts replaying its catch-up, `teamtiming:MODE`, `teambonus:0\|1`, `turncmd:1\|2` or `end:1` (End Co-op), as from its pause screen. |
 | `--sosonline-removeat=F:SLOT` | The host removes that slot's player on frame F. |
 | `--sosonline-infinitemp` | In battles every party member's MP stays at 99. |
 | `--sosonline-playerturns` | In battles every party member always holds the game's free turn, so enemies never act (pass both to every instance). |
