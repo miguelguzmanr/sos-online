@@ -100,6 +100,22 @@ public class GuestJoinTests
     }
 
     [Fact]
+    public void RejoinFilesThatArriveBeforeTheLeaveFrameLoadOnceWeLeave()
+    {
+        _g.Started();
+        _g.WentOutOfSync();
+        _g.FilesArrived(); // the host sent them; our run hasn't reached the leave frame yet
+        Assert.Equal(S.OutOfSync, _g.State);
+        _g.LeftRun();
+        Assert.Equal(S.LoadingFiles, _g.State);
+        Assert.True(_g.AwaitingRejoin);
+        _g.FilesLoaded();
+        Assert.Equal(S.WaitingToRejoin, _g.State);
+        _g.CatchUpStarted();
+        Assert.True(_g.ReplayingRejoin);
+    }
+
+    [Fact]
     public void ARejoinWhoseReplayFailsWaitsBehindTheRejoinScreen()
     {
         _g.Started();

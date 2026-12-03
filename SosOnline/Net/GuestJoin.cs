@@ -38,6 +38,12 @@ internal sealed class GuestJoin
     /// <summary>Where a file transfer came in, to go back to once the files are loaded.</summary>
     private GuestJoinState _beforeFiles;
 
+    /// <summary>
+    /// The host's rejoin files arrived while we still played out of sync (before our leave frame): they load once we
+    /// leave the run.
+    /// </summary>
+    private bool _filesWhileOutOfSync;
+
     private bool InRun => State is GuestJoinState.Playing or GuestJoinState.Replaying or GuestJoinState.OutOfSync;
 
     /// <summary>
@@ -59,6 +65,7 @@ internal sealed class GuestJoin
     /// <summary>A save transfer is complete; the game reads it now.</summary>
     public void FilesArrived()
     {
+        if (State == GuestJoinState.OutOfSync) { _filesWhileOutOfSync = true; return; }
         if (InRun || State == GuestJoinState.LoadingFiles) return;
         _beforeFiles = State;
         State = GuestJoinState.LoadingFiles;
@@ -75,6 +82,7 @@ internal sealed class GuestJoin
     {
         State = GuestJoinState.Playing;
         Rejoin = false;
+        _filesWhileOutOfSync = false;
     }
 
     /// <summary>A catch-up started: we replay the area's log, joining or rejoining.</summary>
@@ -117,6 +125,8 @@ internal sealed class GuestJoin
         if (!InRun) return;
         Rejoin = State == GuestJoinState.OutOfSync;
         State = Rejoin ? GuestJoinState.WaitingToRejoin : GuestJoinState.InLobby;
+        if (Rejoin && _filesWhileOutOfSync) FilesArrived();
+        _filesWhileOutOfSync = false;
     }
 
     /// <summary>The co-op run stopped (ended by the host, failed, lost): whoever was in it or joining it is in the lobby.</summary>
@@ -125,6 +135,7 @@ internal sealed class GuestJoin
         if (!InRun) return;
         State = GuestJoinState.InLobby;
         Rejoin = false;
+        _filesWhileOutOfSync = false;
     }
 
     /// <summary>The host went back to the title screen: we wait there for its next start, whatever we were doing.</summary>
@@ -133,6 +144,7 @@ internal sealed class GuestJoin
         if (State == GuestJoinState.None) return;
         State = GuestJoinState.InLobby;
         Rejoin = false;
+        _filesWhileOutOfSync = false;
     }
 
     /// <summary>Out of the session (left, lost the host, or a new connection).</summary>
@@ -140,6 +152,7 @@ internal sealed class GuestJoin
     {
         State = GuestJoinState.None;
         Rejoin = false;
+        _filesWhileOutOfSync = false;
     }
 
     /// <summary>The state as logged: <c>Replaying (rejoin)</c>.</summary>
