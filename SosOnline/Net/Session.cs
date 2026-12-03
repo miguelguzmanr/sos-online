@@ -1082,7 +1082,8 @@ internal sealed partial class Session
                 if (peer == null || Joining(peer)) return;
                 int seq = r.ReadInt32();
                 int at = r.ReadInt32();
-                ReportLoaded(peer.Slot, seq, at);
+                _loadReports.Report(peer.Slot, seq, at);
+                TryReleaseLoad();
                 break;
             }
             case Msg.LevelUpReady:
@@ -1090,7 +1091,8 @@ internal sealed partial class Session
                 if (peer == null || Joining(peer)) return;
                 int seq = r.ReadInt32();
                 int at = r.ReadInt32();
-                ReportLevelUp(peer.Slot, seq, at);
+                _levelUpReports.Report(peer.Slot, seq, at);
+                TryReleaseLevelUp();
                 break;
             }
             case Msg.Hash:
@@ -1901,7 +1903,7 @@ internal sealed partial class Session
     private int _loadSeq;                 // level loads that reached their end during this lockstep run
     private int _heldSeq = -1;            // load whose end is held locally, waiting for the release frame
     private int _heldSince;
-    private readonly Dictionary<int, Dictionary<int, int>> _loadReports = new(); // host: seq → slot → frame
+    private readonly BarrierReports<int> _loadReports = new(inOrder: true); // host: who reached each load's end
 
     /// <summary>A level load is ending sooner than it was released for.</summary>
     public int LoadBarrierLateReleases { get; private set; }
@@ -1912,7 +1914,7 @@ internal sealed partial class Session
     // ------------------------------------------------------------------ level-up barrier
 
     private int _levelUpSeq;
-    private readonly Dictionary<int, Dictionary<int, int>> _levelUpReports = new(); // host: seq → slot → frame
+    private readonly BarrierReports<int> _levelUpReports = new(inOrder: true); // host: who has each level-up's scene
 
     /// <summary>
     /// Called when this PC has the level-up scene and its start (<c>DoLevelUp</c>) is held (<see cref="LevelUps"/>). Like a
@@ -1924,7 +1926,7 @@ internal sealed partial class Session
         int seq = ++_levelUpSeq;
         Plugin.Log.LogInfo($"[levelup] f{frame} level-up {seq}: the scene is here, start held");
         if (_catchUp != null) return;
-        if (IsHost) ReportLevelUp(LocalSlot, seq, frame);
+        if (IsHost) { _levelUpReports.Report(LocalSlot, seq, frame); TryReleaseLevelUp(); }
         else
         {
             var (w, ms) = Protocol.Begin(Msg.LevelUpReady);
@@ -1934,25 +1936,13 @@ internal sealed partial class Session
         }
     }
 
-    private void ReportLevelUp(int slot, int seq, int frame)
-    {
-        if (!_levelUpReports.TryGetValue(seq, out var bySlot)) _levelUpReports[seq] = bySlot = new Dictionary<int, int>();
-        bySlot[slot] = frame;
-        TryReleaseLevelUp();
-    }
-
     /// <summary>Host: once every PC in the session has the level-up scene, every PC starts the level-up on one frame.</summary>
     private void TryReleaseLevelUp()
     {
-        if (!Engine.Running || _levelUpReports.Count == 0) return;
-        int now = Engine.AppliedFrame;
-        foreach (int seq in _levelUpReports.Keys.OrderBy(k => k).ToList())
+        foreach (var r in TakeReleases(_levelUpReports))
         {
-            var bySlot = _levelUpReports[seq];
-            for (int s = 0; s < InputOverride.SlotCount; s++)
-                if (Engine.InSessionAt(s, now) && !bySlot.ContainsKey(s)) return;
-            int release = now + Engine.Delay + 3; // as a level load's release (TryReleaseLoad)
-            Plugin.Log.LogInfo($"[levelup] level-up {seq}: scene at {string.Join(", ", bySlot.OrderBy(kv => kv.Key).Select(kv => $"P{kv.Key + 1} f{kv.Value}"))}; start at f{release}");
+            int seq = r.Key, release = r.Frame;
+            Plugin.Log.LogInfo($"[levelup] level-up {seq}: scene at {r.Arrivals}; start at f{release}");
             foreach (var peer in _peers.Values.Where(RunsFrames))
             {
                 var (w, ms) = Protocol.Begin(Msg.LevelUpRelease);
@@ -1960,7 +1950,6 @@ internal sealed partial class Session
                 w.Write(release);
                 Send(peer.Id, ms, true);
             }
-            _levelUpReports.Remove(seq);
             _area.LogLevelUp(release);
             ScheduleLevelUpRelease(release);
         }
@@ -1971,6 +1960,17 @@ internal sealed partial class Session
         if (!Engine.Running) return;
         if (frame < Engine.Frame) Plugin.Log.LogError($"[levelup] start frame {frame} already passed (now f{Engine.Frame})");
         Engine.Schedule(frame, () => LevelUps.Release(frame));
+    }
+
+    /// <summary>
+    /// Host: the steps of <paramref name="reports"/> every PC in the session got to, each with its release frame. None
+    /// while lockstep isn't running.
+    /// </summary>
+    private List<BarrierReports<TKey>.Release> TakeReleases<TKey>(BarrierReports<TKey> reports)
+    {
+        if (!Engine.Running || reports.Pending == 0) return new List<BarrierReports<TKey>.Release>();
+        int now = Engine.AppliedFrame;
+        return reports.TakeReleases(now, Engine.Delay, InputOverride.SlotCount, s => Engine.InSessionAt(s, now));
     }
 
     private void ResetLoadBarrier()
@@ -2007,7 +2007,7 @@ internal sealed partial class Session
             }
             return true;
         }
-        if (IsHost) ReportLoaded(LocalSlot, seq, frame);
+        if (IsHost) { _loadReports.Report(LocalSlot, seq, frame); TryReleaseLoad(); }
         else
         {
             var (w, ms) = Protocol.Begin(Msg.Loaded);
@@ -2018,31 +2018,14 @@ internal sealed partial class Session
         return true;
     }
 
-    /// <summary>Host: a PC (possibly the host) reached the end of load <paramref name="seq"/> at <paramref name="frame"/>.</summary>
-    private void ReportLoaded(int slot, int seq, int frame)
-    {
-        if (!_loadReports.TryGetValue(seq, out var bySlot)) _loadReports[seq] = bySlot = new Dictionary<int, int>();
-        bySlot[slot] = frame;
-        TryReleaseLoad();
-    }
-
     /// <summary>Host: once every PC in the session reached the end of the load, schedule its release everywhere.</summary>
     private void TryReleaseLoad()
     {
-        if (!Engine.Running || _loadReports.Count == 0) return;
-        int now = Engine.AppliedFrame;
-        foreach (int seq in _loadReports.Keys.OrderBy(k => k).ToList())
+        foreach (var r in TakeReleases(_loadReports))
         {
-            var bySlot = _loadReports[seq];
-            bool all = true;
-            for (int s = 0; s < InputOverride.SlotCount; s++)
-                if (Engine.InSessionAt(s, now) && !bySlot.ContainsKey(s)) { all = false; break; }
-            if (!all) return;
-            // Guests can run at most Delay + 1 frames ahead of the host's applied frame (they need its system input),
-            // and they receive this message before any input that would take them past the release frame.
-            int release = now + Engine.Delay + 3;
-            double timeBase = GameClock.BaseIn(release - now);
-            Plugin.Log.LogInfo($"[barrier] load {seq}: reached at {string.Join(", ", bySlot.OrderBy(kv => kv.Key).Select(kv => $"P{kv.Key + 1} f{kv.Value}"))}; release at f{release}");
+            int seq = r.Key, release = r.Frame;
+            double timeBase = GameClock.BaseIn(release - Engine.AppliedFrame);
+            Plugin.Log.LogInfo($"[barrier] load {seq}: reached at {r.Arrivals}; release at f{release}");
             foreach (var peer in _peers.Values.Where(RunsFrames))
             {
                 var (w, ms) = Protocol.Begin(Msg.LoadRelease);
@@ -2051,7 +2034,6 @@ internal sealed partial class Session
                 w.Write(timeBase);
                 Send(peer.Id, ms, true);
             }
-            _loadReports.Remove(seq);
             ScheduleLoadRelease(seq, release, timeBase);
             BeginDropInAtEntry(release);
         }

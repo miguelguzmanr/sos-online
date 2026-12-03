@@ -11,8 +11,8 @@ namespace SosOnline.Net;
 /// </summary>
 internal sealed partial class Session
 {
-    // Host: step key → slot → frame that PC got there.
-    private readonly Dictionary<string, Dictionary<int, int>> _additiveReports = new();
+    // Host: who got to each held step.
+    private readonly BarrierReports<string> _additiveReports = new(inOrder: false);
     private bool _additiveTimeHeld;
     private double _additiveWaitSince;
 
@@ -21,7 +21,7 @@ internal sealed partial class Session
     {
         // A joiner replaying (or not merged yet) takes the session's release frames from the area log and the host.
         if (_catchUp != null || Engine.Observer) return;
-        if (IsHost) { AddAdditiveReport(LocalSlot, key, frame); return; }
+        if (IsHost) { _additiveReports.Report(LocalSlot, key, frame); TryReleaseAdditive(); return; }
         var (w, ms) = Protocol.Begin(Msg.AdditiveReached);
         w.Write(key);
         w.Write(frame);
@@ -33,7 +33,8 @@ internal sealed partial class Session
         string key = r.ReadString();
         int frame = r.ReadInt32();
         if (peer == null || Joining(peer)) return;
-        AddAdditiveReport(peer.Slot, key, frame);
+        _additiveReports.Report(peer.Slot, key, frame);
+        TryReleaseAdditive();
     }
 
     private void OnAdditiveRelease(BinaryReader r)
@@ -44,29 +45,16 @@ internal sealed partial class Session
         AdditiveBarrier.Schedule(key, at, timeBase);
     }
 
-    private void AddAdditiveReport(int slot, string key, int frame)
-    {
-        if (!_additiveReports.TryGetValue(key, out var bySlot)) _additiveReports[key] = bySlot = new Dictionary<int, int>();
-        bySlot[slot] = frame;
-        TryReleaseAdditive();
-    }
-
     /// <summary>Host: each step every PC in the session got to runs on one frame, a little ahead, everywhere.</summary>
     private void TryReleaseAdditive()
     {
-        if (!IsHost || !Engine.Running || _additiveReports.Count == 0) return;
-        int now = Engine.AppliedFrame;
-        foreach (var (key, bySlot) in _additiveReports.ToList())
+        if (!IsHost) return;
+        foreach (var r in TakeReleases(_additiveReports))
         {
-            bool all = true;
-            for (int s = 0; s < InputOverride.SlotCount; s++)
-                if (Engine.InSessionAt(s, now) && !bySlot.ContainsKey(s)) { all = false; break; }
-            if (!all) continue;
-            _additiveReports.Remove(key);
-            // As for level loads: guests run at most Delay + 1 frames ahead of the host's applied frame.
-            int release = now + Engine.Delay + 3;
-            double timeBase = GameClock.BaseIn(release - now);
-            Plugin.Log.LogInfo($"[additive] {key}: reached at {string.Join(", ", bySlot.OrderBy(kv => kv.Key).Select(kv => $"P{kv.Key + 1} f{kv.Value}"))}; release at f{release}");
+            string key = r.Key;
+            int release = r.Frame;
+            double timeBase = GameClock.BaseIn(release - Engine.AppliedFrame);
+            Plugin.Log.LogInfo($"[additive] {key}: reached at {r.Arrivals}; release at f{release}");
             foreach (var peer in _peers.Values.Where(RunsFrames))
             {
                 var (w, ms) = Protocol.Begin(Msg.AdditiveRelease);

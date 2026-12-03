@@ -15,6 +15,7 @@
     <Compile Include="..\SosOnline\Net\ScheduledEvents.cs" Link="Plugin\ScheduledEvents.cs" />
     <Compile Include="..\SosOnline\Net\JoinTracker.cs" Link="Plugin\JoinTracker.cs" />
     <Compile Include="..\SosOnline\Net\GuestJoin.cs" Link="Plugin\GuestJoin.cs" />
+    <Compile Include="..\SosOnline\Net\BarrierReports.cs" Link="Plugin\BarrierReports.cs" />
   </ItemGroup>
 
   <ItemGroup>
