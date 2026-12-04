@@ -830,3 +830,30 @@ Also seen, not a cause: the cutscene's tree starts while the level is still load
 **Fix** (`Game/VideoSync.cs`): during lockstep a video's clock is the applied frames since `VideoPlayerManager.PlayVideo` (1/60 s each; both `CurrentVideoTime` getters read it), and it ends on the first frame that clock reaches the clip's length (`VideoPlayer.length`, kept once known: it reads 0 again once the player stops). The player's own end-of-clip handler is folded with other native code, so the end is held where the manager hears of it (`SoSVideoPlayer_OnVideoEnd`): a PC whose playback ends first holds its last picture until that frame; one that is behind stops its player there. `PlayVideoNode.Pause`/`Resume` are folded too, so a paused video's clock keeps counting. A skip (synced input) still stops the video on every PC.
 
 **Tested** (hidden, the same autosave, `ENCOUNTER=650 QUIT=5000 tests/battle-turns.sh --sosonline-start=0a`): the video ends on f2150 on both PCs (23.323 s, 1400 frames); 0 mismatches to f5000, against a split at f1440 to f1500 in every run before.
+
+## 32. A party swap finished on each PC's own frame (`2026-12-04`)
+
+**Seen** in `tests/rejoin-twice.sh` (three players, `endgame-worldmap`): each guest's catch-up replay reported `party differs` at f1410, where Hortence's intro ends and the World Map figures give way to the party. In one run the replay was still behind at f1440, so the rejoin by replay failed, fell back to a reload, and that went out of sync at f2580 (the World Map golems).
+
+**Cause** (hidden runs, new `--sosonline-partyprobe=A-B` logging every party member each frame, and `--sosonline-callprobe=PlayerPartyManager,PlayerPartyLoader,… --sosonline-callprobemethods=SwapParty,LoadParty,…`): the intro ends with `PlayerPartyManager.SwapParty` on f1399 on every PC, which starts `PlayerPartyLoader.LoadParty`. The loader loads each character asynchronously: `SwapPartyCharacterGameObject` comes once per loaded character, then `OnPartyLoaded`, the `WaitAndSendPartyLoadedCallback` coroutine and `OnPartyLoadingDone`, which activates the new party. How long that takes depends on real time, not frames:
+
+| Run | Swaps | `OnPartyLoadingDone` |
+|---|---|---|
+| Host, live | f1403–f1408, one a frame | f1410 |
+| P2, live | f1403–f1408 | f1410 |
+| P2, replay (fast) | f1403, f1405, f1410, f1413, f1417 | f1419 |
+
+An earlier run swapped Zale on f1402 on the host and f1403 on both guests, and finished on f1410 and f1409: live PCs differ by a frame too, but the checks every 30 frames miss it. A fast replay runs many frames per real second, so the loads land many frames later; in one run Valere and Garl were not swapped by f1440.
+
+Patching every public `PlayerPartyManager` method with the call probe stopped the game at f0 of the session; limit it with `--sosonline-callprobemethods`.
+
+**Fix** (`Lockstep/PartySwaps.cs`, protocol 29): during lockstep, outside level loads, a swap's end (`OnPartyLoadingDone`, `OnVariantUpdated`) is held like a step of a level loaded during play (§23, `AdditiveBarrier.Hold`): each PC reports it, the host picks a release frame, a replaying joiner gets it from the area log and its engine waits there for its own load. State checks skip the frames from the swap's start to its end (`PartySwaps.Swapping`). Two things the first attempts got wrong:
+- The callback gets another loader object than the one `LoadParty` ran on, so ends are matched to starts in order, not by loader.
+- The start isn't always on a synced frame: replaying the golem's throw (`tests/yeet.sh`), the swap started on f1069, against the session's f1059. A key with the start frame never matched, and the joiner waited 20 s for it. The key counts swaps since the last level load (`party@load1#1/done`; `Session.LoadSeq`, which a replay counts the same).
+
+A swap with no end within 600 frames is forgotten, so state checks can't stay off. `--sosonline-nopartyhold` turns the hold off.
+
+**Tested** (hidden, `--sosonline-partyprobe`):
+- `rejoin-twice`: live, the ends came on f1409 and f1408 on the guests (f1409 to f1411 on all three in the run before) and every PC showed the party on f1418; both replays waited at f1418 for their own load (there on f1417) and released on it. No mismatch at the swap; the rejoins: 42 and 17 checks after, 0 differ.
+- `yeet.sh` (the 2026-11-27 golem save, `DIVERGE=1300`): live, both PCs showed the party on f1092 (ends on f1082 on both); the replay showed it on f1092 too. The replay still diverges at f1110, with the hold on or off: `Wanderer02` 0.2 m off, and `NPC_golem_Xtol` missing from the replay at f1080. Its throw already runs late (the swap starts 10 frames late), so this is an older split in the replay of the throw, not the swap; with the hold off it also reports `party differs` at f1080. §23 recorded this replay clean on 2026-11-27. Open.
+- Unit tests pass. Not tested: Steam, a swap while players can move, the sweep.

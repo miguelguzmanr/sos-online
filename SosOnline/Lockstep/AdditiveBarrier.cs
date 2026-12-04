@@ -28,6 +28,7 @@ namespace SosOnline.Lockstep;
 /// level is loaded); held the same way when it doesn't follow the start at once.</item>
 /// </list>
 /// The rest of the game keeps running meanwhile and waits for the load to end on every PC, as in local play.
+/// The end of a party swap (<see cref="PartySwaps"/>) is held the same way, by key.
 /// Level loads (<see cref="GameBridge.LoadingLevel"/>) have their own barrier (<see cref="LoadBarrier"/>).
 /// </summary>
 internal static class AdditiveBarrier
@@ -106,6 +107,7 @@ internal static class AdditiveBarrier
         _requests.Clear();
         _scheduled.Clear();
         _releasedEarly.Clear();
+        PartySwaps.Reset();
     }
 
     /// <summary>
@@ -234,7 +236,16 @@ internal static class AdditiveBarrier
     {
         if (_releasing || Off || !Active) return false;
         if (!_requests.TryGetValue(l.Pointer, out int requested)) return false;
-        string key = $"{Name(l)}@f{requested}/{step}";
+        return Hold($"{Name(l)}@f{requested}/{step}", l.Pointer, run);
+    }
+
+    /// <summary>
+    /// Holds the step <paramref name="key"/> (a name every PC gives it, from synced frames) until its release frame;
+    /// returns false if it should run now instead. Also for steps that aren't a level loader's (<see cref="PartySwaps"/>).
+    /// </summary>
+    public static bool Hold(string key, IntPtr loader, Action run)
+    {
+        if (_releasing || Off || !Active) return false;
         int frame = Engine.AppliedFrame;
         if (_releasedEarly.Remove(key))
         {
@@ -243,7 +254,7 @@ internal static class AdditiveBarrier
             return false;
         }
         if (_held.ContainsKey(key)) return true; // called again before the release (the game re-checks): still held
-        _held[key] = new Held { Run = run, Loader = l.Pointer, Frame = frame, Since = Now };
+        _held[key] = new Held { Run = run, Loader = loader, Frame = frame, Since = Now };
         Plugin.Log.LogInfo($"[additive] {key}: reached at f{frame}, held");
         Session.Instance.ReportAdditive(key, frame);
         return true;

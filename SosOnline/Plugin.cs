@@ -52,6 +52,7 @@ public sealed class Plugin : BasePlugin
             Game.VideoSync.Install(harmony);
             TeamTiming.Install(harmony);
             LevelUps.Install(harmony);
+            PartySwaps.Install(harmony);
             SpawnTrace.Install(harmony);
             if (TestHarness.TryArg("whichrva", out var rvas))
                 foreach (var hex in rvas.Split(',', StringSplitOptions.RemoveEmptyEntries))

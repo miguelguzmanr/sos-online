@@ -82,6 +82,8 @@ namespace SosOnline;
 ///   --sosonline-summonprobe[=N]   log each summon's slot list, reservations and assignments; N > 0 draws N extra
 ///                                 random values before each (to show whether the pick reads the shared generator)
 ///   --sosonline-npcmove=TEXT      every frame, NPCs whose name contains TEXT: exact position, animator state, visibility; also the camera and the party leader
+///   --sosonline-partyprobe=A-B    every frame from A to B, each party member: object, exact position, active; Unity frame and delta time
+///   --sosonline-nopartyhold       party swaps end on each PC's own frame, as before findings §32 (to reproduce the split)
 ///   --sosonline-noresync          guest: report differences but never ask to re-sync (to see later ones, e.g. spawns)
 ///   --sosonline-hpnudge=F         at lockstep frame F, lower the first party member's HP by 1 on this PC only, without
 ///                                 the mark: the guest's state check corrects it in place
@@ -1398,6 +1400,33 @@ internal static class TestHarness
         catch (Exception e) { Plugin.Log.LogWarning($"[npc] probe failed: {e.Message}"); }
     }
 
+    /// <summary>
+    /// --sosonline-partyprobe=FROM-TO: every frame in that range, each party member's object, exact position, whether
+    /// it is active, and Unity's own frame count and delta time (a catch-up runs several frames per Unity frame). Diff a
+    /// live log with a replay's to find the frame the party changes on each.
+    /// </summary>
+    private static void PartyProbe(int frame)
+    {
+        if (!Args.TryGetValue("partyprobe", out var range)) return;
+        var r = range.Split('-');
+        if (r.Length != 2 || !int.TryParse(r[0], out int from) || !int.TryParse(r[1], out int to) || frame < from || frame > to) return;
+        try
+        {
+            var party = GameBridge.Party?.LeaderAndFollowers;
+            var parts = new List<string>();
+            if (party != null)
+                for (int i = 0; i < party.Count; i++)
+                {
+                    var c = party[i];
+                    if (c == null) { parts.Add("null"); continue; }
+                    var p = c.transform.position;
+                    parts.Add($"{c.gameObject.name}@({p.x:R},{p.y:R},{p.z:R}){(c.gameObject.activeInHierarchy ? "" : " inactive")}");
+                }
+            Plugin.Log.LogInfo($"[party] f{frame} unity={Time.frameCount} dt={Time.deltaTime:R} {(party == null ? "no party" : string.Join(" ", parts))}");
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[party] probe failed: {e.Message}"); }
+    }
+
     /// <summary>Frame a joiner's catch-up replay started on (host), or -1 while none is replaying.</summary>
     private static int _replayStart = -1;
 
@@ -1487,6 +1516,7 @@ internal static class TestHarness
             catch (Exception e) { Plugin.Log.LogWarning($"[test] save screen failed: {e.Message}"); }
         }
         NpcMoveProbe(frame);
+        PartyProbe(frame);
         ReloadSpike(frame);
         SpikeB.OnFrame(frame);
         FastForward.OnFrame(frame);

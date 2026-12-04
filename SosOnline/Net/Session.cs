@@ -1827,6 +1827,9 @@ internal sealed partial class Session
     /// <summary>1-based sequence of the active (or next) level load barrier during lockstep.</summary>
     public int CurrentLoadSeq => _heldSeq >= 0 ? _loadSeq : _loadSeq + 1;
 
+    /// <summary>Level loads that reached their end during this run (a replaying joiner counts the session's).</summary>
+    public int LoadSeq => _loadSeq;
+
     // ------------------------------------------------------------------ level-up barrier
 
     private int _levelUpSeq;
