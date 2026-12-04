@@ -87,8 +87,29 @@ internal static class GameClock
     {
         try { return _inFixed != null && _inFixed() != 0; } catch { return false; }
     }
-    private static FloatFn _unscaledDelta, _smoothDelta;
+    private static FloatFn _unscaledDelta, _smoothDelta, _delta;
     private static IntFn _frame;
+
+    /// <summary>
+    /// Unity frame whose step <see cref="AlignPhysicsPhase"/> stretched, or -1. Each PC stretches it by its own amount
+    /// (its own physics phase), so its deltaTime differed between PCs: 0.0332 s on one and 0.0280 s on the other, and
+    /// every walking NPC came out of a load release 1 cm apart (Brisk, playtest 2026-12-03, findings §29). On that
+    /// frame every PC reads the usual step instead; the stretch still moves the physics phase.
+    /// </summary>
+    private static int _stretchedFrame = -1;
+
+    private static float Delta()
+    {
+        if (_delta == null) return 0;
+        float d = _delta();
+        if (_stretchedFrame < 0 || d == 0 || InFixedStep()) return d;
+        try
+        {
+            if (_frame() != _stretchedFrame) return d;
+            return Step * UnityEngine.Time.timeScale;
+        }
+        catch { return d; }
+    }
     private static readonly List<object> _keepAlive = new();
 
     public static void Install()
@@ -109,6 +130,7 @@ internal static class GameClock
             _unscaledDelta = Detour<FloatFn>("get_unscaledDeltaTime", () => _ticking ? Step : _unscaledDelta == null ? 0 : _unscaledDelta());
             // Unity smooths deltaTime over each PC's own frame history; the game uses it for timers (the dash).
             _smoothDelta = Detour<FloatFn>("get_smoothDeltaTime", () => _ticking ? UnityEngine.Time.deltaTime : _smoothDelta == null ? 0 : _smoothDelta());
+            _delta = Detour<FloatFn>("get_deltaTime", Delta);
             _frame = Detour<IntFn>("get_frameCount", () => _frame == null ? 0 : _frame() + (Set ? _frameOffset : 0));
             _realD = Detour<DoubleFn>("get_realtimeSinceStartupAsDouble", () => _realD == null ? 0 : Real());
             _levelD = Detour<DoubleFn>("get_timeSinceLevelLoadAsDouble", () => _levelD == null ? 0 : Level());
@@ -256,6 +278,7 @@ internal static class GameClock
             // Game time advances captureDeltaTime * timeScale: pick the step whose scaled length lands on the target.
             double extra = Mod(TargetPhase - phase - Step * scale, dt);
             UnityEngine.Time.captureDeltaTime = (float)(Step + extra / scale);
+            _stretchedFrame = _frame != null ? _frame() + 1 : -1;
             _aligning = true;
             _alignTicks = 0;
         }
