@@ -123,6 +123,53 @@ internal static class SaveCompletesPatch
 }
 
 /// <summary>
+/// The fishing board (<c>FishingPanelScreen</c>) closed only on the PC of the player who pressed: the other PCs kept
+/// it open with Valere in her cutscene pose, and went out of sync (playtest 2026-12-03, findings §28). Its Update
+/// reads the press through <c>InputCategory.GetButtonDown</c> (synced), then consumes it:
+/// <c>ConsumeInput(GetElementForAction(name))</c>. Both steps ask the player's <c>GetLastActiveController()</c> for its
+/// button map, to turn the action into a hardware element and back. A player whose controller is on another PC has
+/// none here, so the lookup throws in native code and the close never runs. The same lookup broke the save question
+/// (<see cref="SaveCompletesPatch"/>). During lockstep every PC answers with a stand-in element for the action
+/// (<see cref="ToElement"/>) and turns it back into the action's name, so the consume happens by name, without the
+/// hardware, the same on every PC.
+/// </summary>
+[HarmonyPatch(typeof(InputCategory), nameof(InputCategory.GetElementForAction))]
+internal static class ElementForActionPatch
+{
+    /// <summary>Stand-in elements are below -1 (-2 for action 0); the game's own are 0 and up, -1 for none.</summary>
+    public static int ToElement(int action) => -2 - action;
+    public static int ToAction(int element) => -2 - element;
+
+    private static bool Prefix(InputCategory __instance, string __0, ref int __result)
+    {
+        if (!InputOverride.Active || !NativeCode.Is<InputCategory>(__instance)) return true;
+        int action = ActionTable.IndexOf(__0);
+        __result = action >= 0 ? ToElement(action) : -1;
+        return false;
+    }
+}
+
+/// <summary>The consume by element (see <see cref="ElementForActionPatch"/>).</summary>
+[HarmonyPatch(typeof(InputCategory), nameof(InputCategory.ConsumeInput), typeof(int))]
+internal static class ConsumeByElementPatch
+{
+    private static bool Prefix(InputCategory __instance, int __0)
+    {
+        if (!InputOverride.Active || !NativeCode.Is<InputCategory>(__instance)) return true;
+        int action = ElementForActionPatch.ToAction(__0);
+        int frame = Session.Instance.Engine.Frame;
+        if (action >= 0 && action < ActionTable.Names.Length)
+        {
+            string name = ActionTable.Names[action];
+            Plugin.Log.LogInfo($"[input] f{frame} {name} consumed by name on every PC");
+            __instance.ConsumeInput(name);
+        }
+        else Plugin.Log.LogInfo($"[input] f{frame} consume of element {__0} skipped on every PC");
+        return false;
+    }
+}
+
+/// <summary>
 /// The game's UI input module skips input while its window isn't focused, and the game's pop-up questions (the save
 /// question among them) take their answers through it. A player alt-tabbed to chat never saw the other player's
 /// answer: that PC stayed on the question while the other went on, every time someone saved (2026-11-15). During

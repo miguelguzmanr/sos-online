@@ -43,6 +43,18 @@ internal static class XrefProbe
         (typeof(TitleScreen), "HideScreen"),
         (typeof(TitleScreen), "RefreshButtons"),
         (typeof(UIManager), "PoolScreen"),
+        // Fishing board: what closes it (playtest 2026-12-03, guests stuck on the board).
+        (typeof(FishingPanelScreen), "Update"),
+        (typeof(FishingPanelScreen), "Close"),
+        (typeof(FishingPanelScreen), "OnEnable"),
+        (typeof(FishingPanelScreen), "OnUIPlayerChanged"),
+        (typeof(FishingPanel), "OnInteract"),
+        (typeof(FishingPanel), "OnFishingPanelClosed"),
+        (typeof(InputCategory), "GetButtonDown"),
+        (typeof(InputCategory), "GetButton"),
+        (typeof(InputCategory), "GetElementForAction"),
+        (typeof(InputCategory), "ConsumeInput"),
+        (typeof(InputCategory), "ILateUpdatableUpdate"),
     };
 
     public static void Run()
