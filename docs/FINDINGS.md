@@ -804,3 +804,13 @@ A second, smaller one: a re-syncing guest kept its co-op players through the rel
 **Fix** (`GameClock.Delta`, a detour on `Time.get_deltaTime`): on the stretched Unity frame every PC reads the usual step (1/60 s x time scale) outside physics steps; Unity still advances by the stretched step, so the physics phase is aligned as before.
 
 **Tested** (hidden, the same save): with one PC holding 10 frames and the other 7, physics phases 0.006 and 0.010 before the release, deltaTime 1/60 on both on the release frame and 0 villagers differing at all (exact floats) to f700; before, every walking villager was 1.0 to 1.6 cm apart from the frame after the release.
+
+## 30. The second friend to rejoin an area got the wrong character (`2026-12-04`)
+
+**Seen** in a hidden three-player World Map test (`endgame-worldmap`): P2 went out of sync at f1951, left at f1959 and rejoined by replay at f2471, all in order. P3 went out of sync at f2641 and rejoined by replay at f3137, but its replay played a different party: P2 never pressed Join near the area entry, P3 joined alone and took Zale, and P2 took Garl at its rejoin. After the merge P3's PC had P3 owning Zale and P2 owning Garl, the host the other way round; the snapshots still matched because nobody moved, and 17 position corrections hid the replay's drift. Any later walk, or a battle turn given by owner, would have split P3 again. Two players rejoining in the same area is what the 2026-12-03 playtest did.
+
+**Cause:** the engine kept one join frame and one leave frame per slot. A catch-up applies every roster change since the area entry before the logged input arrives: "P2 leaves at f1959" set P2's leave frame, then "P2 joins at f2471" set its join frame to f2471 and its leave frame back to never. P2's stretch from the entry to f1959 was gone, so the replay dropped P2's logged input there (`OnRemoteFrame` keeps only slots in the session on that frame), its Join press with it.
+
+**Fix** (`LockstepEngine`): a slot that joins again after it left keeps its earlier stretch; `InSessionAt` and the input it accepts cover every stretch. Unit test `AReplayKeepsAPlayersStretchBeforeTheyLeftAndRejoined`.
+
+**Tested** (hidden, the same three-player World Map run with lag, both guests walking after P3's rejoin): P3's replay has P2 and P3 joining near the entry as on the host, P2 Zale and P3 Garl on every PC, 0 corrections during the replay (17 before), 0 snapshots differ after either rejoin. Also passed: resync, catchup-decisions, rejoin-after-join, reconnect, dropin.

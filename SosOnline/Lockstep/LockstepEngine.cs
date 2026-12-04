@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 
 namespace SosOnline.Lockstep;
@@ -73,6 +74,20 @@ internal sealed class LockstepEngine
     /// <summary>First frame a slot takes part in (0 for the slots present at the start).</summary>
     private readonly int[] _joinFrame = new int[Channels.Slots];
 
+    /// <summary>
+    /// A slot's earlier stretches in the session, [join, leave), before it left and joined again. A joiner replaying
+    /// an area applies every leave and rejoin since its entry before the logged input arrives: without these, a rejoin
+    /// erased the player's input from before they left, its Join press among it, and the replay gave the characters
+    /// to the wrong players (findings §30).
+    /// </summary>
+    private readonly List<(int join, int leave)>[] _earlier = Enumerable.Range(0, Channels.Slots).Select(_ => new List<(int, int)>()).ToArray();
+
+    private bool InEarlierStretch(int slot, int frame)
+    {
+        foreach (var (join, leave) in _earlier[slot]) if (frame >= join && frame < leave) return true;
+        return false;
+    }
+
     /// <summary>The frame this run started on (0, or the join frame on a PC that dropped in).</summary>
     public int StartFrame { get; private set; }
 
@@ -137,7 +152,8 @@ internal sealed class LockstepEngine
         _onEnd = onEnd;
     }
 
-    public bool InSessionAt(int slot, int frame) => Occupied[slot] && frame >= _joinFrame[slot] && frame < _leaveFrame[slot];
+    public bool InSessionAt(int slot, int frame)
+        => Occupied[slot] && (frame >= _joinFrame[slot] && frame < _leaveFrame[slot] || InEarlierStretch(slot, frame));
 
     /// <summary>
     /// Drop-in: slot <paramref name="slot"/> takes part from <paramref name="frame"/> on (same on every peer). Its
@@ -147,6 +163,7 @@ internal sealed class LockstepEngine
     public void AddSlot(int slot, int frame)
     {
         if (slot <= 0 || slot >= Channels.Slots) return;
+        if (Occupied[slot] && _leaveFrame[slot] <= frame) _earlier[slot].Add((_joinFrame[slot], _leaveFrame[slot]));
         Occupied[slot] = true;
         _joinFrame[slot] = frame;
         _leaveFrame[slot] = int.MaxValue;
@@ -300,7 +317,7 @@ internal sealed class LockstepEngine
         RngFrameOffset = 0;
         _endFrame = int.MaxValue;
         _onEnd = null;
-        for (int i = 0; i < _leaveFrame.Length; i++) { _leaveFrame[i] = int.MaxValue; _joinFrame[i] = 0; }
+        for (int i = 0; i < _leaveFrame.Length; i++) { _leaveFrame[i] = int.MaxValue; _joinFrame[i] = 0; _earlier[i].Clear(); }
         _frames.Clear();
         _times.Clear();
         _scheduled.Clear();
@@ -366,7 +383,7 @@ internal sealed class LockstepEngine
     {
         if (!Running || frame < Frame) return;
         var ch = Slots(frame);
-        if (slot >= 0 && slot < Channels.Slots && frame < _leaveFrame[slot]) ch[slot] = input;
+        if (slot >= 0 && slot < Channels.Slots && (frame < _leaveFrame[slot] || InEarlierStretch(slot, frame))) ch[slot] = input;
         if (system != null)
         {
             ch[Channels.System] = system;

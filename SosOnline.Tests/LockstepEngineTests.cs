@@ -241,6 +241,46 @@ public class LockstepEngineTests
         net.AssertSame();
     }
 
+    /// <summary>
+    /// A third player catching up replays an area in which another player left and rejoined (World Map test,
+    /// 2026-12-04): the rejoin must not erase that player's earlier stretch, or its Join press near the area entry is
+    /// dropped and the characters end up with the wrong players.
+    /// </summary>
+    [Fact]
+    public void AReplayKeepsAPlayersStretchBeforeTheyLeftAndRejoined()
+    {
+        var game = new FakeGame(2);
+        var e = new LockstepEngine(game) { StallTimeoutMs = 200 };
+        e.Start(2, false, new[] { true, true, true }, delay: 2, seed: 777);
+        e.Observer = true;
+        // The host's roster since the entry, as the catch-up applies it: P2 leaves at 40, rejoins at 60.
+        e.SetLeaveFrame(1, 40);
+        e.AddSlot(1, 60);
+        for (int f = 2; f < 80; f++)
+        {
+            var ch = new InputSnapshot[Channels.Count];
+            for (int s = 0; s < Channels.Slots; s++)
+            {
+                if (s == 1 && f >= 40 && f < 60) continue;
+                ch[s] = new InputSnapshot();
+                ch[s].Axis[0] = (short)(1000 * (s + 1) + f);
+            }
+            ch[Channels.System] = new InputSnapshot();
+            ch[Channels.System].Axis[1] = (short)f;
+            e.OnRemoteFrame(f, ch);
+        }
+        for (int i = 0; i < 80; i++) e.Tick();
+        Assert.Empty(game.Errors);
+        Assert.Equal(79, e.AppliedFrame);
+        Assert.Equal(2010, game.Applied[10][1]);
+        Assert.Equal(2039, game.Applied[39][1]);
+        Assert.True(game.Applied[50][1] <= 0);
+        Assert.Equal(2070, game.Applied[70][1]);
+        Assert.True(e.InSessionAt(1, 10));
+        Assert.False(e.InSessionAt(1, 50));
+        Assert.True(e.InSessionAt(1, 70));
+    }
+
     [Fact]
     public void MissingInputStallsThenFails()
     {
