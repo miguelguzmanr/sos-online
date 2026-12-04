@@ -13,7 +13,7 @@ internal sealed partial class Session
 {
     // Host: who got to each held step.
     private readonly BarrierReports<string> _additiveReports = new(inOrder: false);
-    private bool _additiveTimeHeld;
+    private bool _additiveTimeHeld, _additiveWaiting;
     private double _additiveWaitSince;
 
     /// <summary>This PC got to a held step (<see cref="AdditiveBarrier"/>).</summary>
@@ -73,8 +73,11 @@ internal sealed partial class Session
     {
         if (_catchUp == null || GameBridgeLoading) { EndAdditiveTimeHold(); return false; }
         if (!AdditiveBarrier.Waiting(Engine.Frame)) { EndAdditiveTimeHold(); return false; }
-        if (!_additiveTimeHeld)
+        if (!_additiveWaiting)
         {
+            // Game time may be held already (between a load's activation and its start): then it stays held, and
+            // the wait still counts from here.
+            _additiveWaiting = true;
             _additiveWaitSince = Now;
             _additiveTimeHeld = GameClock.HoldForLoad();
             Plugin.Log.LogInfo($"[additive] f{Engine.Frame}: waiting for this PC's load to get to its release frame");
@@ -92,6 +95,7 @@ internal sealed partial class Session
 
     private void EndAdditiveTimeHold()
     {
+        _additiveWaiting = false;
         if (!_additiveTimeHeld) return;
         _additiveTimeHeld = false;
         GameClock.EndLoadHold();

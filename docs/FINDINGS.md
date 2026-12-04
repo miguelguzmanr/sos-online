@@ -855,5 +855,24 @@ A swap with no end within 600 frames is forgotten, so state checks can't stay of
 
 **Tested** (hidden, `--sosonline-partyprobe`):
 - `rejoin-twice`: live, the ends came on f1409 and f1408 on the guests (f1409 to f1411 on all three in the run before) and every PC showed the party on f1418; both replays waited at f1418 for their own load (there on f1417) and released on it. No mismatch at the swap; the rejoins: 42 and 17 checks after, 0 differ.
-- `yeet.sh` (the 2026-11-27 golem save, `DIVERGE=1300`): live, both PCs showed the party on f1092 (ends on f1082 on both); the replay showed it on f1092 too. The replay still diverges at f1110, with the hold on or off: `Wanderer02` 0.2 m off, and `NPC_golem_Xtol` missing from the replay at f1080. Its throw already runs late (the swap starts 10 frames late), so this is an older split in the replay of the throw, not the swap; with the hold off it also reports `party differs` at f1080. §23 recorded this replay clean on 2026-11-27. Open.
+- `yeet.sh` (the 2026-11-27 golem save, `DIVERGE=1300`): live, both PCs showed the party on f1092 (ends on f1082 on both); the replay showed it on f1092 too. The replay still diverges at f1110, with the hold on or off: `Wanderer02` 0.2 m off, and `NPC_golem_Xtol` missing from the replay at f1080. Its throw already runs late (the swap starts 10 frames late), so this is an older split in the replay of the throw, not the swap; with the hold off it also reports `party differs` at f1080. §23 recorded this replay clean on 2026-11-27. Found and fixed in §33.
 - Unit tests pass. Not tested: Steam, a swap while players can move, the sweep.
+
+## 33. A fast replay across the golem's throw ran game time while it waited (`2026-12-04`)
+
+**Seen** while testing §32: `tests/yeet.sh` with `DIVERGE=1300` (the 2026-11-27 golem save) failed its rejoin by replay about one run in two: `npcs differs` at f1110 (`Wanderer02` 0.1 to 0.2 m off) and f1140, then the reload fallback. Live play stayed in sync. §23 recorded the same replay clean on 2026-11-27, when it only waited for its own load at the activation.
+
+**Cause** (14 hidden runs; the replay's loading steps tabled against pass or fail): the replay runs about 190 frames a second (1075 frames in 5.5 s). Unity brings the throw's four scenes in over more frames than live (f1070 to f1085, against f1070 to f1074). The level's start (`InitializeCurrentLevel`) came on f1077 to f1086, against the session's release on f1084 to f1088. Every failing run had its start arrive one frame before the release frame; every passing run had it 6 or more frames early. Two faults:
+- **Game time ran during the wait.** On the frame before a start's release, `AlignPhysicsPhase` lets game time run again (time scale back, a stretched step for the next frame). A replay whose own start wasn't there yet waited at the release frame, after that frame. `HoldForAdditive` called `GameClock.HoldForLoad`, which refused because the load's own hold was still on. So nothing held game time, and the stretched step stayed for every waiting Unity frame: `Wanderer02` (3 m/s) began walking 2 frames earlier than on the host. The refused hold also left the wait uncounted: its "waiting" line came again every frame, and the 20 s give-up never started.
+- **The scene list read the background load.** The state check listed `SceneManager`'s scenes, which counts a scene from the start of its asynchronous load. In one run the host listed the four `YeetGolem_*` scenes at f930 and the replay only later: `scenes differs` at f930 and f960, and the replay failed before the throw.
+
+Not the cause (ruled out): idle-break rolls (`--sosonline-callprobe=IdleBreakHandler`: the same calls on the same frames); the party swap hold (§32: the replay failed with it on or off). `--sosonline-npcmove` (every frame) and `--sosonline-partyprobe` slowed the replay to about 11 s, and then it passed every time: the start came early enough.
+
+**Fix:**
+- `AdditiveBarrier.Waiting`: a replay waits for a start one frame earlier, before the frame that lines up the physics phase, while the load still holds game time.
+- `Session.HoldForAdditive` counts the wait whether or not it started a hold of its own.
+- `GameBridge.ActiveSceneName` lists loaded scenes only (`Scene.isLoaded`).
+- State checks skip the frames from an activation to its start (`AdditiveBarrier.Activating`), while Unity brings the scenes in on each PC's own frames.
+- `--sosonline-npcmove=TEXT@A-B` logs only frames A to B.
+
+**Tested** (hidden, the same save, `DIVERGE=1300`): 8 of 8 replays rejoined with 0 corrections (before: 3 of 6 failed). 4 of them had the late start: each waited on the frame before its release (`f1084: waiting`, its start there on f1083) and ran the start on the host's frame. Every snapshot after the rejoin matches the host. The script's `1 differ, first f300` is the replay's first check: a follower 1 cm off (85.51 against 85.50), which the game corrects in place and leaves out of its own check. `tests/rejoin-twice.sh`: both replays 0 corrections, 0 of 43 and 0 of 18 snapshots differ after the rejoins. Not tested: Steam, other levels loaded during play, the sweep.

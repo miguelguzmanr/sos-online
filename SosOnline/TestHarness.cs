@@ -81,7 +81,7 @@ namespace SosOnline;
 ///   --sosonline-npcprobe          log every frame the active NPCs and each NPC's first inactive ancestor change
 ///   --sosonline-summonprobe[=N]   log each summon's slot list, reservations and assignments; N > 0 draws N extra
 ///                                 random values before each (to show whether the pick reads the shared generator)
-///   --sosonline-npcmove=TEXT      every frame, NPCs whose name contains TEXT: exact position, animator state, visibility; also the camera and the party leader
+///   --sosonline-npcmove=TEXT      every frame, NPCs whose name contains TEXT: exact position, animator state, visibility; also the camera and the party leader (TEXT@A-B: frames A to B only)
 ///   --sosonline-partyprobe=A-B    every frame from A to B, each party member: object, exact position, active; Unity frame and delta time
 ///   --sosonline-nopartyhold       party swaps end on each PC's own frame, as before findings §32 (to reproduce the split)
 ///   --sosonline-noresync          guest: report differences but never ask to re-sync (to see later ones, e.g. spawns)
@@ -1366,11 +1366,20 @@ internal static class TestHarness
     /// <summary>
     /// --sosonline-npcmove=TEXT: every frame, each active NPC whose name contains TEXT: exact position, its animator's
     /// state and time, and whether any of its renderers is visible. Diff two PCs' [npc] lines to find the first frame
-    /// an NPC moves differently.
+    /// an NPC moves differently. TEXT@A-B logs only frames A to B: logging every frame slows a catch-up replay, and a
+    /// split that depends on how fast it runs went away (findings §33).
     /// </summary>
     private static void NpcMoveProbe(int frame)
     {
         if (!Args.TryGetValue("npcmove", out var match) || match.Length == 0) return;
+        int at = match.IndexOf('@');
+        if (at >= 0)
+        {
+            var range = match.Substring(at + 1).Split('-');
+            match = match.Substring(0, at);
+            if (range.Length == 2 && int.TryParse(range[0], out int from) && int.TryParse(range[1], out int to)
+                && (frame < from || frame > to)) return;
+        }
         try
         {
             var cam = Camera.main;

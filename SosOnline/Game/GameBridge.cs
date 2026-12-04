@@ -94,7 +94,13 @@ internal static class GameBridge
             try
             {
                 var names = new List<string>();
-                for (int i = 0; i < SceneManager.sceneCount; i++) names.Add(SceneManager.GetSceneAt(i).name);
+                // Loaded scenes only: a scene counts from the start of its asynchronous load, on each PC's own frame
+                // (a fast catch-up replay listed the golem's throw 30 frames after the session, findings §33).
+                for (int i = 0; i < SceneManager.sceneCount; i++)
+                {
+                    var scene = SceneManager.GetSceneAt(i);
+                    if (scene.isLoaded) names.Add(scene.name);
+                }
                 names.Sort(StringComparer.Ordinal);
                 return string.Join(",", names);
             }

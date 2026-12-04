@@ -63,6 +63,12 @@ internal static class AdditiveBarrier
     private static LockstepEngine Engine => Session.Instance.Engine;
     private static bool Active => InputOverride.Active && Engine.Running;
 
+    /// <summary>
+    /// Game time stands still from a load's activation to its start: Unity brings its scenes in meanwhile, each on this
+    /// PC's own frame (f1072 to f1074 live, f1077 to f1085 in a fast replay), so state checks skip these frames.
+    /// </summary>
+    public static bool Activating => _timeHeld;
+
     /// <summary>Steps held on this PC, waiting for their release frame.</summary>
     public static int HeldCount => _held.Count;
 
@@ -173,20 +179,26 @@ internal static class AdditiveBarrier
     /// A joiner replaying (or following the session before it merges) reached a release frame whose step it hasn't
     /// got to yet: its engine waits, game time standing still, until it has. Everyone in the session reported the
     /// step before the host picked the frame, so only a PC outside the session can be here.
+    /// A start waits one frame earlier, before the frame that lines up the physics phase: that frame lets game time
+    /// run again (with a stretched step), so a wait after it ran game time on every waiting Unity frame, and a
+    /// wandering NPC of the golem's throw walked off two frames early in a fast replay (findings §33).
     /// </summary>
     public static bool Waiting(int frame)
     {
         foreach (var (key, at) in _scheduled)
-            if (at == frame && !_held.ContainsKey(key)) return true;
+            if (WaitsAt(key, at, frame)) return true;
         return false;
     }
+
+    private static bool WaitsAt(string key, int at, int frame) =>
+        !_held.ContainsKey(key) && (at == frame || (at == frame + 1 && key.EndsWith("/start")));
 
     /// <summary>A joiner waited too long for its steps of <paramref name="frame"/>: they run whenever it gets there.</summary>
     public static void GiveUp(int frame)
     {
         foreach (var (key, at) in _scheduled.ToList())
         {
-            if (at != frame || _held.ContainsKey(key)) continue;
+            if (!WaitsAt(key, at, frame)) continue;
             _scheduled.Remove(key);
             _releasedEarly.Add(key);
             Plugin.Log.LogError($"[additive] {key}: this PC didn't get there by f{frame} within {HoldLimitSeconds:F0} s; it runs when it does");

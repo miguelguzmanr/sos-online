@@ -40,8 +40,9 @@ internal sealed class StateSnapshot
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         // A held level-up start counts as loading: its scene appears on each PC's own frame (LevelUps.Holding); so does a
-        // party swap until its end (PartySwaps.Swapping): the characters come in on each PC's own frame.
-        var s = new StateSnapshot { Frame = frame, Loading = GameBridge.LoadingLevel || LevelUps.Holding || PartySwaps.Swapping };
+        // party swap until its end (PartySwaps.Swapping): the characters come in on each PC's own frame; so do the
+        // scenes of a level loaded during play until its start (AdditiveBarrier.Activating).
+        var s = new StateSnapshot { Frame = frame, Loading = GameBridge.LoadingLevel || LevelUps.Holding || PartySwaps.Swapping || AdditiveBarrier.Activating };
         s.Add("lvl", () => GameBridge.CurrentLevelId);
         s.Add("scenes", () => GameBridge.ActiveSceneName);
         s.Add("party", s.CaptureParty);
