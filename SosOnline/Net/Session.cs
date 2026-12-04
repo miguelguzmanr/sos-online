@@ -1762,6 +1762,7 @@ internal sealed partial class Session
         CombatTrace.OnFrame(frame);
         BattleTurns.OnFrame(frame);
         TeamTiming.OnFrame(frame);
+        VideoSync.OnFrame(frame);
         if (_catchUp != null && frame == _catchUp.L) CatchUpEntry(frame);
         if (frame == _entryFrame)
         {

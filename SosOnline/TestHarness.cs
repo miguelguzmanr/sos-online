@@ -81,7 +81,7 @@ namespace SosOnline;
 ///   --sosonline-npcprobe          log every frame the active NPCs and each NPC's first inactive ancestor change
 ///   --sosonline-summonprobe[=N]   log each summon's slot list, reservations and assignments; N > 0 draws N extra
 ///                                 random values before each (to show whether the pick reads the shared generator)
-///   --sosonline-npcmove=TEXT      every frame, NPCs whose name contains TEXT: exact position, animator state, visibility
+///   --sosonline-npcmove=TEXT      every frame, NPCs whose name contains TEXT: exact position, animator state, visibility; also the camera and the party leader
 ///   --sosonline-noresync          guest: report differences but never ask to re-sync (to see later ones, e.g. spawns)
 ///   --sosonline-hpnudge=F         at lockstep frame F, lower the first party member's HP by 1 on this PC only, without
 ///                                 the mark: the guest's state check corrects it in place
@@ -1371,6 +1371,14 @@ internal static class TestHarness
         if (!Args.TryGetValue("npcmove", out var match) || match.Length == 0) return;
         try
         {
+            var cam = Camera.main;
+            if (cam != null)
+            {
+                var c = cam.transform.position;
+                var party = GameBridge.Party?.LeaderAndFollowers;
+                var lp = party != null && party.Count > 0 && party[0] != null ? party[0].transform.position : Vector3.zero;
+                Plugin.Log.LogInfo($"[npc] f{frame} camera ({c.x:R},{c.y:R},{c.z:R}) size={cam.orthographicSize:R} fov={cam.fieldOfView:R} aspect={cam.aspect:R} leader ({lp.x:R},{lp.y:R},{lp.z:R})");
+            }
             foreach (var n in UnityEngine.Object.FindObjectsOfType<NPCController>())
             {
                 if (n == null || !n.isActiveAndEnabled || !n.gameObject.name.Contains(match)) continue;

@@ -49,6 +49,7 @@ public sealed class Plugin : BasePlugin
             if (TestHarness.TryArg("rngprobe", out _)) RngProbe.Install(harmony);
             CombatTrace.Install(harmony);
             BattleTurns.Install(harmony);
+            Game.VideoSync.Install(harmony);
             TeamTiming.Install(harmony);
             LevelUps.Install(harmony);
             SpawnTrace.Install(harmony);

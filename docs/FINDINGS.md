@@ -34,6 +34,10 @@ What was found while building the mod: causes, fixes and measurements, numbered 
 - §25 A catch-up replay gave the first battle turn to another player: the persistent `EncounterPlayersManager` order isn't in the save; the host now sends it with the catch-up (protocol 24) and a reload resets it, and `ClearBattleLeftovers` closes a stale battle menu.
 - §26 First Steam playtest of 2026-12-02: loads that need game time to end never ended with time held (a load past 600 frames now lets time run, `GameClock.WatchLoad`), and automatic Input Delay counted one trip for two guests (now two).
 - §27 One player's block protected the whole party: the game gives one block result to every character hit; now each gets its own player's.
+- §28 The fishing board closed only on the host: consuming a press looked up the player's hardware, which a remote player doesn't have here; now consumed by name on every PC.
+- §29 Every walking NPC came out of a load release 1 cm apart: the stretched release frame gave each PC its own `deltaTime`; now every PC reads 1/60 s on it.
+- §30 The second friend to rejoin an area got the wrong character: a rejoin erased the player's earlier time in the session from a later replay; the engine now keeps every stretch.
+- §31 Cutscene videos ended a frame apart: they end on each PC's own playback; during co-op they end on the frame the clip's length is reached, counted in session frames.
 
 ## 1. Window tiling: works, no change
 
@@ -814,3 +818,15 @@ A second, smaller one: a re-syncing guest kept its co-op players through the rel
 **Fix** (`LockstepEngine`): a slot that joins again after it left keeps its earlier stretch; `InSessionAt` and the input it accepts cover every stretch. Unit test `AReplayKeepsAPlayersStretchBeforeTheyLeftAndRejoined`.
 
 **Tested** (hidden, the same three-player World Map run with lag, both guests walking after P3's rejoin): P3's replay has P2 and P3 joining near the entry as on the host, P2 Zale and P3 Garl on every PC, 0 corrections during the replay (17 before), 0 snapshots differ after either rejoin. Also passed: resync, catchup-decisions, rejoin-after-join, reconnect, dropin.
+
+## 31. Cutscene videos ended a frame apart (`2026-12-04`)
+
+**Seen** in the sweep of 2026-12-04: all three `battle-turns` runs from the user's autosave in Brisk split on `NPC_Villager_ManShooping` at about f1470 (0.1 to 0.2 m), with no battle. This is likely the split of the 2026-12-03 playtest ("30 s after the Brisk cutscene"): §29's test from the guests' save stopped at f700, before it.
+
+**Cause** (hidden two-player runs from that autosave; `--sosonline-npcmove` now also logs the camera and the party leader, `--sosonline-callprobe` with every behaviour-tree node type): the villager stands still, its logic clipped, until the camera shows it. The camera cut there one frame apart (f1415 on the host, f1416 on the guest; another run, the same frame), with the party standing still: Brisk's entry cutscene. Its `PlayVideoNode` started on f750 on both PCs and finished on f1426 on one and f1425 on the other. The node ends when the video player reaches the end of the clip and fires its timed events from the player's time (`CurrentVideoTime`), both from each PC's real playback. Everything after (the fade, the camera teleport, the villager unclipped and walking) followed a frame apart. In the hidden runs playback ended after 627 to 731 frames depending on the run; the clip is 23.3 s, and the hidden games run at about 30 fps.
+
+Also seen, not a cause: the cutscene's tree starts while the level is still loading, on a different frame on each PC, and ticks every held frame (41 frames on one PC, 15 on the other) with game time held; it waits for the followers until the release on both.
+
+**Fix** (`Game/VideoSync.cs`): during lockstep a video's clock is the applied frames since `VideoPlayerManager.PlayVideo` (1/60 s each; both `CurrentVideoTime` getters read it), and it ends on the first frame that clock reaches the clip's length (`VideoPlayer.length`, kept once known: it reads 0 again once the player stops). The player's own end-of-clip handler is folded with other native code, so the end is held where the manager hears of it (`SoSVideoPlayer_OnVideoEnd`): a PC whose playback ends first holds its last picture until that frame; one that is behind stops its player there. `PlayVideoNode.Pause`/`Resume` are folded too, so a paused video's clock keeps counting. A skip (synced input) still stops the video on every PC.
+
+**Tested** (hidden, the same autosave, `ENCOUNTER=650 QUIT=5000 tests/battle-turns.sh --sosonline-start=0a`): the video ends on f2150 on both PCs (23.323 s, 1400 frames); 0 mismatches to f5000, against a split at f1440 to f1500 in every run before.
