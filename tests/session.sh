@@ -6,8 +6,8 @@
 # instead (host on the left; NO_TILE=1 leaves them where Unity puts them). See launch.sh.
 . "$(dirname "$0")/game-dir.sh"
 . "$(dirname "$0")/launch.sh"
-# WIN_W/WIN_H change the window size (e.g. 1280x720 for readme-shots.sh).
-COMMON="-screen-fullscreen 0 -screen-width ${WIN_W:-640} -screen-height ${WIN_H:-360}"
+# WIN_W/WIN_H change the window size (e.g. 1280x720 for readme-shots.sh). ALLFLAGS goes to every instance.
+COMMON="-screen-fullscreen 0 -screen-width ${WIN_W:-640} -screen-height ${WIN_H:-360} $ALLFLAGS"
 
 # launch INDEX ARGS...: starts an instance in place INDEX.
 launch() {

@@ -97,7 +97,7 @@ Session flags:
 | `--sosonline-spritedump=F,…` | Logs every loaded sprite's name, texture and size (once per name) on those frames. |
 | `--sosonline-background` | Runs behind your work: muted, this PC's keyboard, mouse and pads ignored. `tests/launch.sh` passes it unless `VISIBLE=1`. |
 
-`tests/session.sh` launches a host plus guests, staggering late joiners. It doesn't start a late joiner once the host's game has quit.
+`tests/session.sh` launches a host plus guests, staggering late joiners. It doesn't start a late joiner once the host's game has quit. `ALLFLAGS` goes to every instance (`rules-sync.sh` uses it to turn Solo Timing off, a player's own setting in the game folder's `sosonline.coop.cfg`).
 
 **Tests run in the background** by default, so the PC stays usable during a run (sweep included). Every bash script starts its instances through `tests/launch.sh` (`start_game`):
 

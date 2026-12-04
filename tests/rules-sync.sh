@@ -18,6 +18,8 @@ if tasklist | grep -qi SeaOfStars; then echo "Sea of Stars is running: close it 
 TURNS=${TURNS:-0} TEAM=${TEAM:-none} TEAM2=${TEAM2:-hitsonly} BONUS=${BONUS:-0} BONUS2=${BONUS2:-1} CHANGE=${CHANGE:-1200}
 DELAYAT=${DELAYAT:-}
 R="--sosonline-ownturns=$TURNS --sosonline-teamtiming=$TEAM --sosonline-teamtimingat=$CHANGE:$TEAM2 --sosonline-teambonus=$BONUS --sosonline-teambonusat=$CHANGE:$BONUS2${DELAYAT:+ --sosonline-delayat=$DELAYAT}"
+# Solo Timing is a player's own setting, kept in the game folder's sosonline.coop.cfg: turn it off in every instance.
+export ALLFLAGS="${ALLFLAGS:+$ALLFLAGS }--sosonline-solotiming=0"
 CASES=${*:-catchup reload two-door reconnect resync}
 FAILED=""
 
@@ -47,7 +49,7 @@ want_turns = "custom" if turns != "0" else "original"
 names = {m.lower(): m for m in ("Original", "HitsOnly", "None")}
 b1 = "on" if bonus != "0" else "off"
 b2 = "on" if bonus2 != "0" else "off"
-# Solo Timing: nobody in these runs turns it on.
+# Solo Timing: every instance runs with it off (ALLFLAGS above).
 want = {f"turns {want_turns}, timing {names[team]}/{names[team]}, bonus {b1}/{b1}, solo 0/0",
         f"turns {want_turns}, timing {names[team2]}/{names[team2]}, bonus {b2}/{b2}, solo 0/0"}
 if None in host.values(): print(f"{name}: host snapshots without rules"); ok = False
