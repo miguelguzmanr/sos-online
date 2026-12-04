@@ -18,6 +18,7 @@ Both saves originated as `saveVersion: 1` community saves (`r/seaofstars`) and l
 - `tests/three-player-menus.sh`: 3-player menus, Assign Players, and camping (`midgame-necromancer`)
 - `tests/three-player-fishing.sh`: 3-player Sunglow Lake fishing (`endgame-worldmap` → `FishingLake`)
 - `tests/three-player-endgame.sh`: 3-player endgame World Map + 6-character menu (`endgame-worldmap`)
+- `tests/rejoin-twice.sh`: 3-player World Map, two guests rejoin one after the other (`endgame-worldmap`)
 - `tests/rejoin-paused.sh`: Stage 2 drop-in rejoin regression when guest is paused / in menus (`midgame-necromancer`)
 
 ## Usage
