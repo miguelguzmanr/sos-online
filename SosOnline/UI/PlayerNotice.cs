@@ -46,7 +46,7 @@ internal static class PlayerNotice
 
     private static Canvas _canvas;
     private static readonly List<Entry> _entries = new();
-    private static float Now => Time.realtimeSinceStartup;
+    private static float Now => LocalClock.Seconds;
 
     /// <summary>Shows a notice for <paramref name="seconds"/>; one with the same key is replaced.</summary>
     public static void Flash(string key, int number, string text, float seconds = 3f)
@@ -213,5 +213,5 @@ internal static class GameNoticeName
         catch { _container = null; return 0; }
     }
 
-    private static float Now => Time.realtimeSinceStartup;
+    private static float Now => LocalClock.Seconds;
 }

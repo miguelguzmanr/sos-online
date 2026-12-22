@@ -39,14 +39,14 @@ internal static class Overlay
         LocalPause.Update();
         ModOptionsScreen.Update();
 
-        if (Open && Time.unscaledTime >= _nextFriendRefresh && Session.Instance.Role == Role.None && !Session.Instance.UsingUdp)
+        if (Open && LocalClock.Seconds >= _nextFriendRefresh && Session.Instance.Role == Role.None && !Session.Instance.UsingUdp)
         {
-            _nextFriendRefresh = Time.unscaledTime + 2f;
+            _nextFriendRefresh = LocalClock.Seconds + 2f;
             if (SteamApi.TryInit()) _friends = SteamApi.FriendsInGame();
         }
-        if (Open && Time.unscaledTime >= _nextSlotRefresh)
+        if (Open && LocalClock.Seconds >= _nextSlotRefresh)
         {
-            _nextSlotRefresh = Time.unscaledTime + 2f;
+            _nextSlotRefresh = LocalClock.Seconds + 2f;
             _slots = GameBridge.ListSaveSlots();
         }
     }

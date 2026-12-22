@@ -46,8 +46,8 @@ internal static class GameUi
         get
         {
             if (_searched) return true;
-            if (Time.realtimeSinceStartup < _nextSearch) return false;
-            _nextSearch = Time.realtimeSinceStartup + 3f;
+            if (LocalClock.Seconds < _nextSearch) return false;
+            _nextSearch = LocalClock.Seconds + 3f;
             try { Search(); }
             catch (System.Exception e) { Plugin.Log.LogWarning($"[gameui] {e.Message}"); }
             return _searched;
@@ -105,8 +105,8 @@ internal static class GameUi
     /// <summary>Every frame: follows the game's picture area (window resizes, resolution changes).</summary>
     public static void UpdateAreas()
     {
-        if (Time.realtimeSinceStartup < _nextAreaCheck) return;
-        _nextAreaCheck = Time.realtimeSinceStartup + 0.5f;
+        if (LocalClock.Seconds < _nextAreaCheck) return;
+        _nextAreaCheck = LocalClock.Seconds + 0.5f;
         var area = GamePictureArea();
         if (area == _area) return;
         _area = area;
@@ -191,8 +191,8 @@ internal static class GameUi
     {
         if (Sprites.TryGetValue(name, out var s) || (Optional.TryGetValue(name, out s) && s != null)) return s;
         if (!Optional.ContainsKey(name)) { Optional[name] = null; _nextOptionalSearch = 0; }
-        if (Time.realtimeSinceStartup < _nextOptionalSearch) return null;
-        _nextOptionalSearch = Time.realtimeSinceStartup + 3f;
+        if (LocalClock.Seconds < _nextOptionalSearch) return null;
+        _nextOptionalSearch = LocalClock.Seconds + 3f;
         try
         {
             foreach (var sprite in Resources.FindObjectsOfTypeAll<Sprite>())

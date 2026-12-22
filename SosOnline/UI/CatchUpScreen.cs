@@ -44,7 +44,7 @@ internal static class CatchUpScreen
         if ((resync && show) != _wasResync)
         {
             Plugin.Log.LogInfo($"[resync] waiting screen {(resync && show ? "shown" : "hidden")}");
-            if (resync && show) _resyncShownAt = Time.realtimeSinceStartup;
+            if (resync && show) _resyncShownAt = LocalClock.Seconds;
         }
         _wasResync = resync && show;
         _shown = show;
@@ -54,7 +54,7 @@ internal static class CatchUpScreen
         _footer.text = s.Rejoining ? "The others keep playing while you rejoin." : "The others keep playing while you join.";
 
         var (step, progress, done, left, rate, eta) = s.CatchUpProgress;
-        float now = Time.realtimeSinceStartup;
+        float now = LocalClock.Seconds;
         if (step == "Loading the area")
         {
             // No measurable progress while the save loads: a block sweeping along the bar.
@@ -82,7 +82,7 @@ internal static class CatchUpScreen
     /// <summary>Waiting to drop in again after a re-sync: what's happening, a moving bar, and Esc to leave instead.</summary>
     private static void UpdateResync(Session s)
     {
-        float now = Time.realtimeSinceStartup;
+        float now = LocalClock.Seconds;
         float t = Mathf.Repeat(now * 0.6f, 1.25f) - 0.25f;
         _fill.anchorMin = new Vector2(Mathf.Max(0, t), 0);
         _fill.anchorMax = new Vector2(Mathf.Min(1, t + 0.25f), 1);
@@ -108,7 +108,7 @@ internal static class CatchUpScreen
     /// </summary>
     private static bool EscPressed()
     {
-        if (Time.realtimeSinceStartup - _resyncShownAt < 0.5f) return false;
+        if (LocalClock.Seconds - _resyncShownAt < 0.5f) return false;
         bool old = SosOnline.Lockstep.InputOverride.Bypass;
         SosOnline.Lockstep.InputOverride.Bypass = true;
         try
@@ -142,7 +142,7 @@ internal static class CatchUpScreen
             Camera.depth = 100;
             Camera.enabled = false;
         }
-        float now = Time.realtimeSinceStartup;
+        float now = LocalClock.Seconds;
         // On for one frame every 0.1 s, off in between.
         if (Camera.enabled) Camera.enabled = false;
         else if (now >= _nextRender) { Camera.enabled = true; _nextRender = now + 0.1f; }
@@ -217,7 +217,7 @@ internal static class CatchUpScreen
         if (step == "Loading the area")
         {
             // No measurable progress while the save loads: a block sweeping across the bar.
-            float t = Mathf.Repeat(Time.realtimeSinceStartup * 0.6f, 1.25f) - 0.25f;
+            float t = Mathf.Repeat(LocalClock.Seconds * 0.6f, 1.25f) - 0.25f;
             Fill(new Rect(x + Mathf.Max(0, t) * w, y, Mathf.Min(0.25f * w, (1 - Mathf.Max(0, t)) * w), 10), BarFill);
         }
         else Fill(new Rect(x, y, Mathf.Clamp01(progress) * w, 10), BarFill);
@@ -236,7 +236,7 @@ internal static class CatchUpScreen
         GUI.Label(new Rect(x, y, w, 24), "The others keep playing while you join.", _gSmall);
     }
 
-    private static string Dots() => new('.', 1 + (int)(Time.realtimeSinceStartup * 2) % 3);
+    private static string Dots() => new('.', 1 + (int)(LocalClock.Seconds * 2) % 3);
 
     private static void Fill(Rect r, Color c)
     {

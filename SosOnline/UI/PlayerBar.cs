@@ -54,7 +54,7 @@ internal static class PlayerBar
         public bool Problem;
     }
 
-    private static float Now => Time.realtimeSinceStartup;
+    private static float Now => LocalClock.Seconds;
 
     /// <summary>The game's colours for its players 1-3 (sampled from its P1/P2/P3 badges).</summary>
     public static Color PlayerColor(int number) => number switch

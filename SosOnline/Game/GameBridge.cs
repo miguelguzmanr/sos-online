@@ -78,9 +78,9 @@ internal static class GameBridge
     {
         get
         {
-            if (_titleCheckedAt < 0 || Time.unscaledTime - _titleCheckedAt > 0.5f)
+            if (_titleCheckedAt < 0 || LocalClock.Seconds - _titleCheckedAt > 0.5f)
             {
-                _titleCheckedAt = Time.unscaledTime;
+                _titleCheckedAt = LocalClock.Seconds;
                 try { _atTitle = FindTitleScreen() != null; } catch { _atTitle = false; }
             }
             return _atTitle;

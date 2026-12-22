@@ -51,22 +51,22 @@ internal static class NativeMenus
         if (!TestHarness.TryArg("popupanswer", out var list)) return;
         foreach (var want in list.Split(',', StringSplitOptions.RemoveEmptyEntries))
         {
-            if (want == "B") { _testBack = UnityEngine.Time.realtimeSinceStartup + 1.5f; return; }
+            if (want == "B") { _testBack = LocalClock.Seconds + 1.5f; return; }
             int i = Array.IndexOf(labels, want.Replace('_', ' '));
-            if (i >= 0) { _testAnswer = (screen, i, labels[i], UnityEngine.Time.realtimeSinceStartup + 1.5f); return; }
+            if (i >= 0) { _testAnswer = (screen, i, labels[i], LocalClock.Seconds + 1.5f); return; }
         }
     }
 
     /// <summary>Test harness, every frame.</summary>
     internal static void TestAnswerTick()
     {
-        if (_testBack > 0 && UnityEngine.Time.realtimeSinceStartup >= _testBack)
+        if (_testBack > 0 && LocalClock.Seconds >= _testBack)
         {
             _testBack = 0;
             Plugin.Log.LogInfo("[test] popup: pressing Back");
             _fakeBackFrame = Time.frameCount + 1;
         }
-        if (_testAnswer is not { } a || UnityEngine.Time.realtimeSinceStartup < a.at) return;
+        if (_testAnswer is not { } a || LocalClock.Seconds < a.at) return;
         _testAnswer = null;
         try
         {
@@ -860,9 +860,9 @@ internal static class NativeMenus
             ShowPage(_currentPage);
             return;
         }
-        if (Time.unscaledTime >= _nextStatusRefresh)
+        if (LocalClock.Seconds >= _nextStatusRefresh)
         {
-            _nextStatusRefresh = Time.unscaledTime + 0.5f;
+            _nextStatusRefresh = LocalClock.Seconds + 0.5f;
             if (_status != null) { _status.text = PageStatus(s); PlaceStatus(); }
         }
     }

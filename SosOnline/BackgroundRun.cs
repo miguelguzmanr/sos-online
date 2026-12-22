@@ -30,7 +30,7 @@ internal static class BackgroundRun
     public static void Update()
     {
         if (!On) return;
-        float now = Time.realtimeSinceStartup;
+        float now = LocalClock.Seconds;
         if (now < _next) return;
         _next = now + 0.25f;
         Application.runInBackground = true;

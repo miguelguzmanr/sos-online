@@ -50,7 +50,7 @@ internal sealed class LockstepGame : ILockstepGame
     }
 
     public float Time => UnityEngine.Time.time;
-    public float RealTime => UnityEngine.Time.realtimeSinceStartup;
+    public float RealTime => LocalClock.Seconds;
 
     public void Info(string message) => Plugin.Log.LogInfo(message);
     public void Error(string message) => Plugin.Log.LogError(message);

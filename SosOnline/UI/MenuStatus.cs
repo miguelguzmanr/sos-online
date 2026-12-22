@@ -61,10 +61,10 @@ internal static class MenuStatus
     {
         var s = Session.Instance;
         if (s.Phase != Phase.Running || s.CatchingUp) { Clear(); return; }
-        if (Time.realtimeSinceStartup < _nextPoll) return;
-        _nextPoll = Time.realtimeSinceStartup + 0.15f;
+        if (LocalClock.Seconds < _nextPoll) return;
+        _nextPoll = LocalClock.Seconds + 0.15f;
         try { Poll(); }
-        catch (Exception e) { Clear(); Plugin.Log.LogWarning($"[menu] {e.Message}"); _nextPoll = Time.realtimeSinceStartup + 5f; }
+        catch (Exception e) { Clear(); Plugin.Log.LogWarning($"[menu] {e.Message}"); _nextPoll = LocalClock.Seconds + 5f; }
 
         string now = Paused || Path.Length > 0 ? $"{Slot}|{Paused}|{Path}" : "";
         if (now != _logged)

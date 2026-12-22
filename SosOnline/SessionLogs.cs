@@ -94,8 +94,8 @@ internal static class SessionLogs
             _listener.Write($"Game {Application.version}, Unity {Application.unityVersion}, screen {Screen.width}x{Screen.height}, {SystemInfo.graphicsDeviceName}");
         }
         var s = Session.Instance;
-        if (s.Phase != Phase.Running || Time.realtimeSinceStartup < _nextSummary) return;
-        _nextSummary = Time.realtimeSinceStartup + 60f;
+        if (s.Phase != Phase.Running || LocalClock.Seconds < _nextSummary) return;
+        _nextSummary = LocalClock.Seconds + 60f;
         try { Plugin.Log.LogInfo("[summary] " + Summary(s)); } catch { }
     }
 

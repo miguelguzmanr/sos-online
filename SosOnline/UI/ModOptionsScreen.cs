@@ -145,7 +145,7 @@ internal static class ModOptionsScreen
         int row = _row, tab = _tab;
         var was = _held;
         _held = h;
-        double now = Time.realtimeSinceStartupAsDouble;
+        double now = LocalClock.SecondsD;
         RepeatTimes();
         var nav = new Nav
         {
@@ -418,8 +418,8 @@ internal static class ModOptionsScreen
     /// <summary>The button glyphs of the tab bar and Back, for this PC's controller (it may change while open).</summary>
     private static void UpdatePrompts()
     {
-        if (Time.unscaledTime < _nextPromptCheck && _prevTag != null) return;
-        _nextPromptCheck = Time.unscaledTime + 0.5f;
+        if (LocalClock.Seconds < _nextPromptCheck && _prevTag != null) return;
+        _nextPromptCheck = LocalClock.Seconds + 0.5f;
         try
         {
             var im = Manager<global::InputManager>.instance;

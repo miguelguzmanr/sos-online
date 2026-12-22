@@ -63,8 +63,8 @@ internal static class VersionLabel
             }
             return;
         }
-        if (Time.unscaledTime < _next) return;
-        _next = Time.unscaledTime + 0.5f;
+        if (LocalClock.Seconds < _next) return;
+        _next = LocalClock.Seconds + 0.5f;
         try
         {
             if (!Alive(_label) || !Alive(_source)) _label = Create();
@@ -78,7 +78,7 @@ internal static class VersionLabel
         catch (Exception e)
         {
             Plugin.Log.LogWarning($"[menu] version label: {e.Message}");
-            _next = Time.unscaledTime + 10f;
+            _next = LocalClock.Seconds + 10f;
         }
     }
 

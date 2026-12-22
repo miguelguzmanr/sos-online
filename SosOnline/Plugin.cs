@@ -219,7 +219,7 @@ public sealed class OnlineBehaviour : MonoBehaviour
         try
         {
             var s = Session.Instance;
-            Plugin.Log.LogInfo($"[quit] the game is closing after {Time.realtimeSinceStartup / 60:F1} min" +
+            Plugin.Log.LogInfo($"[quit] the game is closing after {LocalClock.Seconds / 60:F1} min" +
                 (s.Engine.Running ? $", in a session at frame {s.Engine.AppliedFrame}" : ", not in a session"));
         }
         catch { }

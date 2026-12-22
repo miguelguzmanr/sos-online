@@ -215,7 +215,7 @@ internal static class DlcLog
     /// <summary>Called every frame (<c>Session.Update</c>); looks every 10 s of real time.</summary>
     public static void Check()
     {
-        float now = UnityEngine.Time.realtimeSinceStartup;
+        float now = LocalClock.Seconds;
         if (now < _next) return;
         _next = now + 10f;
         try

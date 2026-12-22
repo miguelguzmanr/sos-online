@@ -239,7 +239,7 @@ internal static class TimingMeter
             e.CloseAt = impact + Math.Max(e.After, 0) + LateFrames;
             Open.Add(e);
             _shown = e;
-            _until = Time.realtimeSinceStartup + ShowSeconds;
+            _until = LocalClock.Seconds + ShowSeconds;
         }
         catch (Exception ex) { Plugin.Log.LogWarning($"[timingmeter] report: {ex.Message}"); }
     }
@@ -389,7 +389,7 @@ internal static class TimingMeter
 
     private static void Draw()
     {
-        bool on = Settings.TimingMeter && _shown != null && Time.realtimeSinceStartup < _until;
+        bool on = Settings.TimingMeter && _shown != null && LocalClock.Seconds < _until;
         _alpha = Mathf.MoveTowards(_alpha, on ? 1 : 0, Time.unscaledDeltaTime / FadeSeconds);
         if (_alpha <= 0)
         {

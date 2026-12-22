@@ -876,3 +876,22 @@ Not the cause (ruled out): idle-break rolls (`--sosonline-callprobe=IdleBreakHan
 - `--sosonline-npcmove=TEXT@A-B` logs only frames A to B.
 
 **Tested** (hidden, the same save, `DIVERGE=1300`): 8 of 8 replays rejoined with 0 corrections (before: 3 of 6 failed). 4 of them had the late start: each waited on the frame before its release (`f1084: waiting`, its start there on f1083) and ran the start on the host's frame. Every snapshot after the rejoin matches the host. The script's `1 differ, first f300` is the replay's first check: a follower 1 cm off (85.51 against 85.50), which the game corrects in place and leaves out of its own check. `tests/rejoin-twice.sh`: both replays 0 corrections, 0 of 43 and 0 of 18 snapshots differ after the rejoins. Not tested: Steam, other levels loaded during play, the sweep.
+
+## 34. Back on the title screen, co-op didn't end and the Online page closed itself (`2026-12-21`)
+
+**Seen** (playtest 2026-12-20, Steam, three players, v1.29.0): the host chose Return to Title from the shared pause after 16 minutes in Brisk. Co-op kept running on the title screen for the 30 s until the host closed the game (no `[session] back on the title screen during co-op` line; `[menu]` still said `Relics > Party`), and pressing **Online** there "froze" the menu: no cursor, no response.
+
+**Cause:** the shared game clock (`GameClock`) re-bases on every level load's release with `_unscaled = timeBase`, and the base is scaled game time. Scaled time stops while the game is paused (its menus, held loads), unscaled time doesn't, so every release moved unscaled time (and `realtimeSinceStartup`, which is unscaled + 50,000 during lockstep) **backwards** by the time spent paused: about 141 s at the title's release that night (1,281 s to 1,139.7 s). The mod's own timers read those getters:
+- `GameBridge.AtTitleScreen` caches its answer for 0.5 s of `Time.unscaledTime`. Its last check, during the load, said "not at the title", and that answer stayed for the next 141 s, so `Session.EndIfBackAtTitle` never ended co-op.
+- `NativeMenus.Update` closes the Online page when `AtTitleScreen` is false, with `CloseSubmenu(false)` (no cursor back): the page opened and closed on the next frame with nothing selected.
+- `MenuStatus` polled every 0.15 s of `realtimeSinceStartup`: it kept the title's `Relics > Party` for as long. The `[quit]` line's "852.8 min" was the same clock.
+
+Loopback tests didn't show it: they start a session right after the game boots and pause little, so the step back was about 5 s, and co-op ended on the title 300 frames late without anyone noticing.
+
+**Reproduced** (hidden, two players): the host keeps the game's Menu open 60 s (`Player_GameMenu`), then Return to Title: co-op ended at f9366, 65 s after the title's release at f5450 (`[menu] closed` on the same frame).
+
+**Fix:** `LocalClock` (a `Stopwatch` from the mod's load) for the mod's own timers: the title check, menu polls, page and status refreshes, the player bar, notices, the timing meter, the catch-up screen, the summary, the DLC check, the background run, the quit line and the engine's stall marks. Anything the game or lockstep reads stays on `GameClock`.
+
+**Tested** (hidden, the same 60 s Menu): co-op ended at f5470, 20 frames after the release, on both PCs; `[quit]` says 2.7 min. 116 unit tests.
+
+**Open:** unscaled time and `realtimeSinceStartup` still step back at a release for the game itself. A game wait on real time started before a release (`WaitForSecondsRealtime`) lasts longer by the paused time. Keeping them monotonic needs a separate unscaled base in the release messages (every PC, a replaying joiner included, must read the same value): a protocol change.
