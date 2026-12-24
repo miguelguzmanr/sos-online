@@ -183,6 +183,23 @@ internal static unsafe class NativeCode
         return _byPointer.TryGetValue(code, out var l) ? l : new List<string>();
     }
 
+    /// <summary>Names of the methods called directly anywhere in the body at <paramref name="code"/> (up to the next known method).</summary>
+    public static List<string> CallsIn(IntPtr code)
+    {
+        Build();
+        var calls = new List<string>();
+        int i = Array.BinarySearch(_sortedPtrs, code.ToInt64());
+        if (i < 0 || i + 1 >= _sortedPtrs.Length) return calls;
+        long end = Math.Min(_sortedPtrs[i + 1], _sortedPtrs[i] + 0x8000);
+        for (long at = _sortedPtrs[i]; at + 5 <= end; at++)
+        {
+            byte op = *(byte*)at;
+            if (op != 0xE8 && op != 0xE9) continue; // call, or a tail call's jump
+            if (_byPointer.TryGetValue((IntPtr)(at + 5 + *(int*)(at + 1)), out var names)) calls.AddRange(names);
+        }
+        return calls;
+    }
+
     /// <summary>
     /// Checks every method this plugin patched; detours on native code shared with other methods are removed.
     /// </summary>

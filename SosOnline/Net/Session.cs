@@ -2935,6 +2935,7 @@ internal sealed partial class Session
     private void MergeCaughtUp(Peer peer, int joinerFrame, double since)
     {
         int at = Engine.AppliedFrame + Engine.MaxPendingDelay + 3;
+        if (TestHarness.TryArg("mergeat", out var chosen) && int.TryParse(chosen, out int mergeAt)) at = Math.Max(at, mergeAt);
         // Joiners already replaying get it live; the ones not started yet get it with the area log. (The tracker has
         // this one playing already.)
         foreach (var p in _peers.Values.Where(RunsFrames))

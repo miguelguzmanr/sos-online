@@ -72,6 +72,8 @@ internal static class CombatTrace
     {
         int n = 0;
         var post = new HarmonyMethod(typeof(CombatTrace).GetMethod(nameof(CallProbe), BindingFlags.Static | BindingFlags.NonPublic));
+        // --sosonline-callprobeargs: every call instead of the first per frame, with its object and arguments.
+        if (TestHarness.TryArg("callprobeargs", out _)) post = new HarmonyMethod(typeof(CombatTrace).GetMethod(nameof(CallArgsProbe), BindingFlags.Static | BindingFlags.NonPublic));
         var types = new[] { typeof(EnemyCombatActor), typeof(EnemyCombatTarget), typeof(CombatTarget),
                             typeof(GenericPopupScreen), typeof(UnityEngine.EventSystems.CustomUIInputModule), typeof(UITextButton), typeof(UIButton),
                             typeof(SaveManager), typeof(SaveSelectionScreen), typeof(SaveSlotUI),
@@ -99,15 +101,51 @@ internal static class CombatTrace
     private static readonly System.Collections.Generic.HashSet<string> _called = new();
     private static int _calledFrame = -1;
 
-    private static void CallProbe(MethodBase __originalMethod)
+    private static void CallProbe(MethodBase __originalMethod, object __instance)
     {
         if (!CastProbe) return;
+        if (__originalMethod.Name == "MoveNext") { CoroutineStep(__originalMethod, __instance); return; }
         // Outside lockstep (the title screen's menus): Unity's frame, as "u123".
         int f = Active ? Frame : -UnityEngine.Time.frameCount;
         if (__originalMethod.Name is "Process" or "UpdateModule" or "ShouldActivateModule" or "IsModuleSupported") return; // every frame
         if (f != _calledFrame) { _calledFrame = f; _called.Clear(); }
         string key = __originalMethod.DeclaringType?.Name + "." + __originalMethod.Name;
         if (_called.Add(key)) Plugin.Log.LogInfo($"[call] {(f < 0 && !Active ? $"u{-f}" : $"f{f}")} {key}");
+    }
+
+    private static void CallArgsProbe(MethodBase __originalMethod, object __instance, object[] __args)
+    {
+        if (!CastProbe || !Active) return;
+        string who = "";
+        try { who = (__instance as UnityEngine.Component)?.gameObject.name ?? ""; } catch { }
+        static string Text(object a) => a is UnityEngine.Vector3 v ? $"({v.x:R},{v.y:R},{v.z:R})" : a?.ToString() ?? "null";
+        if (__originalMethod.Name == "SnapCharacterOnCharacter")
+            foreach (var a in __args)
+                if (a is PlayerPartyCharacter pc)
+                    try { Plugin.Log.LogInfo($"[call] f{Frame} snap {pc.gameObject.name} {TestHarness.Drawn(pc)} -> visual angle {pc.lookDirectionController.GetVisualLookAngle()}"); } catch (Exception e) { Plugin.Log.LogInfo($"[call] snap: {e.Message}"); }
+        Plugin.Log.LogInfo($"[call] f{Frame} {__originalMethod.DeclaringType?.Name}.{__originalMethod.Name}({string.Join(", ", __args.Select(Text))}) {who}");
+    }
+
+    /// <summary>
+    /// A probed coroutine (its nested type's MoveNext): every step, what it waits for next and this PC's own Unity clock,
+    /// which times WaitForSeconds.
+    /// </summary>
+    private static void CoroutineStep(MethodBase method, object instance)
+    {
+        if (!Active) return;
+        string waits = "nothing (next frame or done)";
+        try
+        {
+            var current = instance.GetType().GetProperty("__2__current")?.GetValue(instance) as Il2CppSystem.Object;
+            if (current != null)
+            {
+                waits = current.GetIl2CppType().Name;
+                var seconds = current.TryCast<UnityEngine.WaitForSeconds>();
+                if (seconds != null) waits += $" {seconds.m_Seconds:R}";
+            }
+        }
+        catch (Exception e) { waits = "?" + e.GetType().Name; }
+        Plugin.Log.LogInfo($"[call] f{Frame} {method.DeclaringType?.Name}.MoveNext local {GameClock.LocalNow:R} session {GameClock.Now:R} waits for {waits}");
     }
 
     /// <summary>--sosonline-castprobe: every frame in a battle, log enemies whose casting state changed.</summary>

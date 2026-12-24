@@ -33,6 +33,11 @@ namespace SosOnline.Lockstep;
 /// fade (the same frame everywhere), <c>LevelUpSceneController.DoLevelUp</c> waits until every PC has the scene, and
 /// every PC starts it on the release frame the host picks. The hold starts and ends on the same frames everywhere, so
 /// the clock needs no new base.
+///
+/// The way back has no barrier: after the last bonus the game unloads the scene and waits for it, then for a memory
+/// clean-up (<see cref="AssetCleanup"/>), and each took one frame on one PC and two on another (findings §38). The
+/// return goes on <see cref="UnloadFrames"/> frames after the last bonus on every PC, whether or not this PC's scene
+/// is gone yet: it stands far from the area, and the camera has left it.
 /// </summary>
 internal static class LevelUps
 {
@@ -65,6 +70,17 @@ internal static class LevelUps
     private static int _holdFrom = -1;
     private static LevelUpSceneController _held;
     private static bool _releasing;
+
+    /// <summary>Frames from the end of the level ups to the return going on: what the unload usually takes.</summary>
+    private const int UnloadFrames = 2;
+    /// <summary>Frames after which an unload that never reported its end no longer keeps state checks off.</summary>
+    private const int UnloadLimit = 600;
+    // The end of the level ups while the return waits (-1: it doesn't), and the last one.
+    private static int _endedAt = -1, _lastEnd = -1;
+    private static bool _unloaded = true;
+
+    /// <summary>This PC still has the level-up scene after its end: state isn't compared (the scenes differ).</summary>
+    public static bool Unloading => !_unloaded && Frame >= _lastEnd && Frame - _lastEnd < UnloadLimit;
 
     /// <summary>The release frame: start the held level-up (every PC, on the same frame).</summary>
     public static void Release(int frame)
@@ -114,6 +130,42 @@ internal static class LevelUps
         // The barrier needs both: a hold that nothing would end must never start.
         if (Patch(harmony, typeof(LevelUpSceneController), nameof(LevelUpSceneController.DoLevelUp), nameof(StartPrefix), true))
             Patch(harmony, typeof(LevelUpSequence), nameof(LevelUpSequence.OnTransitionInDone), nameof(FadedPrefix), true);
+        // Both or neither: without the first, nothing says when the return may go on.
+        if (Patch(harmony, typeof(LevelUpSequence), nameof(LevelUpSequence.OnSceneUnloaded), nameof(UnloadedPostfix), false)
+            && Patch(harmony, typeof(LevelUpSequence._MoveCameraDownCoroutine_d__20), "MoveNext", nameof(ReturnPrefix), true))
+            Patch(harmony, typeof(LevelUpSequence), nameof(LevelUpSequence.OnLevelUpDone), nameof(EndedPrefix), true);
+    }
+
+    /// <summary>The level ups are over: the game unloads their scene and starts the return.</summary>
+    private static void EndedPrefix(LevelUpSequence __instance)
+    {
+        if (!Running || !NativeCode.Is<LevelUpSequence>(__instance)) return;
+        if (AssetCleanup.Off) { AssetCleanup.SlowDown(); return; }
+        _endedAt = _lastEnd = Frame;
+        _unloaded = false;
+        AssetCleanup.SlowDown();
+    }
+
+    private static void UnloadedPostfix(LevelUpSequence __instance)
+    {
+        if (_unloaded || !NativeCode.Is<LevelUpSequence>(__instance)) return;
+        _unloaded = true;
+        if (Running) Plugin.Log.LogInfo($"[levelup] f{Frame} scene unloaded; {Frame - _lastEnd} frames after the level ups; the return goes on after {UnloadFrames}");
+    }
+
+    /// <summary>A step of the return, which starts by waiting for <c>sceneUnloaded</c>.</summary>
+    private static void ReturnPrefix(LevelUpSequence._MoveCameraDownCoroutine_d__20 __instance)
+    {
+        if (_endedAt < 0) return;
+        try
+        {
+            var sequence = __instance.__4__this;
+            if (sequence == null) return;
+            bool goOn = Running ? Frame >= _endedAt + UnloadFrames : _unloaded;
+            sequence.sceneUnloaded = goOn;
+            if (goOn) _endedAt = -1;
+        }
+        catch (Exception e) { _endedAt = -1; Plugin.Log.LogWarning($"[levelup] return: {e.Message}"); }
     }
 
     private static bool Patch(Harmony harmony, Type type, string method, string patch, bool prefix)

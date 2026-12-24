@@ -44,6 +44,8 @@ What was found while building the mod: causes, fixes and measurements, numbered 
 - §35 Invisible characters: a character's position and sprite became NaN; the cause isn't known, so the mod now puts them back on the same frame on every PC and logs what the character was doing.
 - §36 Menus closed on each PC's own time: the game waits for their unscaled animations, which Unity runs on real frame times; they now move one step per lockstep frame.
 - §37 A join by replay never ended in areas whose load needs game time: the 600-frame limit of §26 counts lockstep frames, and none run while a replay loads its area; the held frames count now.
+- §38 The return from a level up ran a frame apart: the game waits for the level-up scene's unload and a memory clean-up, each on the PC's own time; both waits end on the same frame everywhere now.
+- §39 A character taken over could face another way on each PC: the game copies how the leader is drawn, which her idle animation changes, and a replaying guest has its own idle animations; the synced facing is copied now.
 
 ## 1. Window tiling: works, no change
 
@@ -939,3 +941,38 @@ Loopback tests didn't show it: they start a session right after the game boots a
 **Fix:** `GameClock.WatchReplayLoad`, called from `Session.HoldFrame` on every frame the replay waits: after 600 of them (10 s, the replay waits at 60 fps) time runs until the load ends. On the joiner's PC only; still protocol 29.
 
 **Tested** (hidden): `resync-slowload` (new in the sweep): the area loaded in 11.0 s, the guest rejoined by replay, 84 snapshots after it, 0 differ. One follower was 1.5 m off at the replay's entry and was put right in the first 5 checks. `rejoin-paused.sh` gets through too: its own scripted pause fires again during the replay, which then falls back to a reload, 20 snapshots after it, 0 differ.
+
+## 38. The return from a level up ran a frame apart (2026-12-24)
+
+**Seen** in the sweep on `f050119`: in `level-up`, 1 of 292 snapshots differed (f4290). A run with probes reproduced it: the follower Garl started to walk on f4283 on the host and f4284 on the guest. Nine other runs of the same build: 0 differ. The guest's next check put the position right, so nothing else split.
+
+**Cause:** after the last bonus, `LevelUpSequence.MoveCameraDownCoroutine` waits for two things that Unity finishes in its own time: the unload of the `LevelUp` scene (`sceneUnloaded`), then `Resources.UnloadUnusedAssets`. Each usually takes one frame and sometimes two. Everything after them (about 120 frames of camera, then `Encounter.OnEncounterOutroDone`, where the followers start) kept that offset. Not the cause, though suspected: the real time of the wait before the outro (ten 150 ms hitches on one PC changed nothing).
+
+**Fix**, still protocol 29:
+- `LevelUps.ReturnPrefix`: the return goes on 2 frames after the last bonus on every PC, whether or not this PC's scene is gone (it stands far from the area, and the camera has left it). Snapshots taken while a PC still has the scene count as loading (`LevelUps.Unloading`).
+- `AssetCleanup`: during lockstep, the game's coroutines don't wait for the clean-up, which still runs. Its callers were found with `--sosonline-xref=UnloadUnusedAssets`: this return, the DLC's `CircusLevelUpSequence`, two steps of the golem's throw and `WorldMapInLevelTeleporter`. `LevelManager`'s own wait is inside a level load, which has its barrier.
+
+**Tested** (hidden, two players; `--sosonline-slowcleanup=6` makes the guest slow at both):
+
+| Run | Garl starts, host / guest | Snapshots that differ |
+|---|---|---|
+| slow guest, fix off (`--sosonline-nocleanup`) | f4238 / f4250 | 2 of 135 |
+| slow guest, fix on (its scene went 7 frames after the last bonus) | f4238 / f4238 | 0 of 135 |
+
+`level-up-slow` in the sweep repeats the second one. A rejoin by replay across a level up: 0 of 15 differ after the merge. The golem's throw with a rejoin by replay across it: 0 of 71 differ, the clean-up wait skipped on the same frame (f1094) live and in the replay. Two normal level ups: 0 of 159 each.
+
+**Open:**
+- The DLC's `CircusLevelUpSequence` has no barrier for its scene's load and unload (`LevelUps` covers `LevelUpSequence` only). Not tested.
+- **A replay can reach a level up's start before its scene has loaded.** It runs at about 600 fps, so the hold recorded live (12 frames) lasts about 20 ms. In both replays the scene came on the last possible frame (`[levelup] f2972 release, but no level-up is held here`), and the level up still ran on the right frames. A slower load would start it late, and the replay would diverge. The additive barrier makes a replay wait in this case (`AdditiveBarrier.Waiting`); the level-up barrier doesn't. Older than this fix.
+
+## 39. A character taken over faced another way on each PC (2026-12-24)
+
+**Seen** in the sweep on the §38 build: in `dropin-two`, 1 of 172 snapshots differed on both guests (f2100). P2 had just taken Zale over (f2099): he faced 6 on the host and 7 (as Valere) on the guests. The guests' next correction turned him, and nothing else split. Positions were identical to the last digit.
+
+**Cause:** a takeover puts the character on the leader (`SinglePlayerPlusManager.SnapCharacterOnCharacter`) and turns it the way the leader is **drawn** (`LookDirectionController.GetVisualLookAngle`): her facing plus the turn of her current sprite. Valere's knuckle-crack idle animation is drawn one step to the side. Idle animations aren't the same on every PC: each remembers when it last played (`IdleBreakData.lastPlayTime`, `minimumRepeatDelay`), and a guest replaying from the area entry has its own history and timers. Probes showed different ones on host and guest between the entry and the first walk in 3 of 3 runs; walking usually lines them up again, so the fault is rare.
+
+**Fix**, still protocol 29: `Lockstep/SnapFacing.cs`. During lockstep the character gets the leader's facing (`CurrentLookAngle`, synced and compared) after the snap. The two only differ during such an animation. A v1.29.0 PC in the same session would still take the drawn angle, corrected at the next check as before.
+
+**Tested** (hidden, `tests/takeover.sh`, new in the sweep: the animation forced on the guest only): fix off, host 7 and guest 6 as in the sweep; fix on, 7 and 7, 0 frames differ.
+
+**Open:** idle animations still differ between a guest that replayed and the host until the characters move. Only the picture, as far as seen; NPC idle animations once mattered (§18).

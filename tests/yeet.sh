@@ -9,9 +9,10 @@ cd "$(dirname "$0")/.." || exit 1
 . tests/game-dir.sh; O="$GAME/BepInEx/SosOnline"
 SAVES="$LOCALAPPDATA/../LocalLow/Sabotage Studio/Sea of Stars"
 [ -f "$SAVE" ] || { echo "SAVE must name an autosave next to the Evermist Island golem" >&2; exit 1; }
-F1="$(cygpath -m "$SAVE")"
 INDEX="$(dirname "$SAVE")/SOS_SaveDataIndex.sos"; [ -f "$INDEX" ] || INDEX="$PWD/tests/saves/SOS_SaveDataIndex.sos"
-F2="$(cygpath -m "$INDEX")"
+# Copied next to the logs, named from the game folder: a flag's value is cut at the first space, and save folders have some.
+mkdir -p "$O/yeet-save" && cp "$SAVE" "$INDEX" "$O/yeet-save/" || exit 1
+F1="BepInEx/SosOnline/yeet-save/$(basename "$SAVE")"; F2="BepInEx/SosOnline/yeet-save/$(basename "$INDEX")"
 SLOT=$(basename "$SAVE" | sed -E 's/.*SaveSlot([0-9]+).*/\1/')
 case "$(basename "$SAVE")" in Autosave_*) SLOT="${SLOT}a";; esac
 YEET=${YEET:-900}
@@ -22,7 +23,7 @@ tests/session.sh 27100 \
   "--sosonline-start=$SLOT --sosonline-guests=1 --sosonline-seed=777 --sosonline-sandboxfile=$F1,$F2 $COMMON" \
   "$GUEST $COMMON" 4
 sleep 10; while tasklist | grep -qi SeaOfStars; do sleep 3; done
-rm -rf "$SAVES"/SosOnlineTest-27* "$SAVES"/SosOnlineSession-27*
+rm -rf "$SAVES"/SosOnlineTest-27* "$SAVES"/SosOnlineSession-27* "$O/yeet-save"
 
 for p in 27100 27101; do
   echo "--- $p"

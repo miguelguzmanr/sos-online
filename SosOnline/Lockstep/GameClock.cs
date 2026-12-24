@@ -217,6 +217,9 @@ internal static class GameClock
     /// <summary>This PC's game time now (the session clock if one is set).</summary>
     public static double Now => UnityEngine.Time.timeAsDouble;
 
+    /// <summary>Unity's own game time on this PC, which its native code reads (probes).</summary>
+    public static double LocalNow => _timeD == null ? 0 : _timeD();
+
     /// <summary>
     /// On lockstep frame <paramref name="lockstepFrame"/>, on every PC: from now on game time (scaled and unscaled)
     /// reads <paramref name="timeBase"/> plus the time that passes, and frameCount reads FrameBase + lockstep frame.

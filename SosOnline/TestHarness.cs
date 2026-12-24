@@ -87,8 +87,14 @@ namespace SosOnline;
 ///                                 NaN (HOW: move, velocity or sprite), N frames in a row: the repair (BrokenPositions)
 ///   --sosonline-hitch=F:MS,…      this PC stands still for MS milliseconds on frame F (a slow frame on one PC only)
 ///   --sosonline-menuprobe=A-B     every frame from A to B: pause, and each open menu's animator (update mode, progress)
-///   --sosonline-partyprobe=A-B    every frame from A to B, each party member: object, exact position, active; Unity frame and delta time
+///   --sosonline-mergeat=F         host: a joiner that caught up joins on frame F, or as soon as it can after it (the same frame in every run)
+///   --sosonline-partyprobe=A-B    every frame from A to B, each party member: object, exact position, active, look direction, state; Unity frame and delta time
+///   --sosonline-partydrawn        the party probe also logs how each member is drawn (reading that can hide findings §39)
+///   --sosonline-playidle=F:I:NAME  on frame F, party member I plays its idle animation whose name contains NAME (give it to one PC)
+///   --sosonline-nosnapfacing      a character taken over faces the way the leader is drawn, as before findings §39
 ///   --sosonline-nopartyhold       party swaps end on each PC's own frame, as before findings §32 (to reproduce the split)
+///   --sosonline-slowcleanup=N     a level up's unload and the game's memory clean-ups take longer on this PC (N more clean-ups before each)
+///   --sosonline-nocleanup         the game waits for a level up's unload and its memory clean-ups, as before findings §38 (to reproduce the split)
 ///   --sosonline-noresync          guest: report differences but never ask to re-sync (to see later ones, e.g. spawns)
 ///   --sosonline-hpnudge=F         at lockstep frame F, lower the first party member's HP by 1 on this PC only, without
 ///                                 the mark: the guest's state check corrects it in place
@@ -1432,6 +1438,7 @@ internal static class TestHarness
                 if (frame >= f && frame < f + n) BreakPosition(frame, i, t[2]);
             }
         MenuProbe(frame);
+        PlayIdle(frame);
     }
 
     /// <summary>--sosonline-breakpos: one party member's position stops being a number, as in the playtest of 2026-12-20.</summary>
@@ -1450,6 +1457,30 @@ internal static class TestHarness
             Plugin.Log.LogInfo($"[test] f{frame} breakpos {how}: {c.gameObject.name} at {c.transform.position}, sprite {sprite?.position} scale {sprite?.localScale}");
         }
         catch (Exception e) { Plugin.Log.LogWarning($"[test] breakpos failed: {e.Message}"); }
+    }
+
+    /// <summary>--sosonline-playidle=F:I:NAME: an idle animation on one PC only, as a replay's own idle history gives (findings §39).</summary>
+    private static void PlayIdle(int frame)
+    {
+        if (!Args.TryGetValue("playidle", out var spec)) return;
+        var p = spec.Split(':');
+        if (p.Length != 3 || !int.TryParse(p[0], out int at) || !int.TryParse(p[1], out int member) || frame != at) return;
+        try
+        {
+            var c = GameBridge.Party.LeaderAndFollowers[member];
+            var idle = c.GetComponentInChildren<IdleBreakHandler>();
+            var names = new List<string>();
+            foreach (var data in (idle.currentIdleBreakBehaviour ?? idle.defaultIdleBreakBehaviour).idleBreaks)
+            {
+                names.Add(data.idleBreakState);
+                if (!data.idleBreakState.Contains(p[2], StringComparison.OrdinalIgnoreCase)) continue;
+                idle.PlayIdleBreaker(data);
+                Plugin.Log.LogInfo($"[test] f{frame} {c.gameObject.name} plays {data.idleBreakState}");
+                return;
+            }
+            Plugin.Log.LogWarning($"[test] playidle: {c.gameObject.name} has {string.Join(", ", names)}");
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[test] playidle: {e.Message}"); }
     }
 
     /// <summary>--sosonline-menuprobe=A-B: diff two PCs' lines to find a menu that opens or closes on each PC's own time.</summary>
@@ -1505,6 +1536,21 @@ internal static class TestHarness
     }
 
     /// <summary>
+    /// How a character is drawn: its visual's stored fields, its sprite and its animation. Reading the animation every
+    /// frame made a fault go away (findings §39), so the party probe adds it only with --sosonline-partydrawn.
+    /// </summary>
+    public static string Drawn(PlayerPartyCharacter c)
+    {
+        var v = c.lookDirectionController.characterVisual;
+        static string Name(UnityEngine.Sprite s) => s == null ? "none" : s.name;
+        var an = c.GetComponentInChildren<Animator>();
+        string fields = $"drawn {v.angle}/{v.prevAngle} sprite {Name(v.sprite)}/{Name(v.prevSprite)}/{NameR(v.spriteRend)} visible={v.spriteRend?.isVisible} shown={v.showSpriteRenderer} atlas={v.isValidAtlas}";
+        var st = an.GetCurrentAnimatorStateInfo(0);
+        return $"{fields} anim {st.shortNameHash}:{st.normalizedTime:F4} {an.cullingMode}; then {NameR(v.spriteRend)}";
+        static string NameR(SpriteRenderer r) => r == null ? "none" : Name(r.sprite);
+    }
+
+    /// <summary>
     /// --sosonline-partyprobe=FROM-TO: every frame in that range, each party member's object, exact position, whether
     /// it is active, and Unity's own frame count and delta time (a catch-up runs several frames per Unity frame). Diff a
     /// live log with a replay's to find the frame the party changes on each.
@@ -1524,7 +1570,17 @@ internal static class TestHarness
                     var c = party[i];
                     if (c == null) { parts.Add("null"); continue; }
                     var p = c.transform.position;
-                    parts.Add($"{c.gameObject.name}@({p.x:R},{p.y:R},{p.z:R}){(c.gameObject.activeInHierarchy ? "" : " inactive")}");
+                    string look = "";
+                    try
+                    {
+                        var l = c.lookDirectionController;
+                        var d = l.currentLookDirection;
+                        var state = new ISinglePlayerPlusCharacter(c.Pointer).StateMachine?.CurrentState?.GetIl2CppType()?.Name;
+                        look = $" look {l.CurrentLookAngle} ({d.x:R},{d.y:R},{d.z:R}){(l.interpolating ? " turning" : "")} {state}";
+                        if (Args.ContainsKey("partydrawn")) look += " " + Drawn(c);
+                    }
+                    catch { }
+                    parts.Add($"{c.gameObject.name}@({p.x:R},{p.y:R},{p.z:R}){(c.gameObject.activeInHierarchy ? "" : " inactive")}{look}");
                 }
             Plugin.Log.LogInfo($"[party] f{frame} unity={Time.frameCount} dt={Time.deltaTime:R} {(party == null ? "no party" : string.Join(" ", parts))}");
         }

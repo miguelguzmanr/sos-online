@@ -53,7 +53,9 @@ public sealed class Plugin : BasePlugin
             MenuAnimations.Install(harmony);
             TeamTiming.Install(harmony);
             LevelUps.Install(harmony);
+            AssetCleanup.Install(harmony);
             PartySwaps.Install(harmony);
+            SnapFacing.Install(harmony);
             SpawnTrace.Install(harmony);
             if (TestHarness.TryArg("whichrva", out var rvas))
                 foreach (var hex in rvas.Split(',', StringSplitOptions.RemoveEmptyEntries))

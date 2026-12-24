@@ -6,7 +6,8 @@
 # first, so the star chosen shows whose input the screen took. With Battle Turns on Custom (OWN=1, the default)
 # every character's owner chooses; with OWN=0 the game's UI player chooses all of them.
 # Pass: both PCs' [levelup] lines identical, each "chosen by" the owner (OWN=1), 0 guest mismatches.
-# Usage: tests/level-up.sh [extra flags for both]   env: OWN AWARD ENCOUNTER QUIT DELAY LAG JITTER
+# GUESTFLAGS=--sosonline-slowcleanup=6: the guest unloads the level-up scene and frees memory late (findings §38).
+# Usage: tests/level-up.sh [extra flags for both]   env: GUESTFLAGS OWN AWARD ENCOUNTER QUIT DELAY LAG JITTER
 cd "$(dirname "$0")/.."
 . tests/game-dir.sh; O="$GAME/BepInEx/SosOnline"
 SAVES="$LOCALAPPDATA/../LocalLow/Sabotage Studio/Sea of Stars"
@@ -15,7 +16,7 @@ NET="--sosonline-lag=${LAG:-20} --sosonline-jitter=${JITTER:-10}"
 COMMON="--sosonline-delay=${DELAY:-4} --sosonline-ownturns=${OWN:-1} --sosonline-awardxp=${AWARD:-1400} --sosonline-encounter=${ENCOUNTER:-1500} --sosonline-bot --sosonline-onehit --sosonline-quit=${QUIT:-9000} $NET $*"
 rm -f "$O/log-27100.txt" "$O/log-27101.txt" "$O/state-27100.log" "$O/state-27101.log"
 tests/session.sh 27100 "--sosonline-start=${START:-0} --sosonline-guests=1 --sosonline-seed=777 --sosonline-botphase=0 --sosonline-botlevelup=0 --sosonline-script=$S/host-walk.txt $COMMON" \
-  "--sosonline-botphase=22 --sosonline-botlevelup=1 --sosonline-script=$S/guest-join-walk.txt $COMMON" 4
+  "--sosonline-botphase=22 --sosonline-botlevelup=1 $GUESTFLAGS --sosonline-script=$S/guest-join-walk.txt $COMMON" 4
 sleep 10; while tasklist | grep -qi SeaOfStars; do sleep 3; done
 rm -rf "$SAVES"/SosOnlineTest-27* "$SAVES"/SosOnlineSession-27*
 

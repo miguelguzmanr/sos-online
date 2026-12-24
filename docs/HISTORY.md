@@ -276,7 +276,7 @@ try{$t=$a.GetTypes()}catch{$t=$_.Exception.InnerException.Types | ? {$_}}
 ($t | ? Name -eq 'SaveManager').GetMembers('Public,Instance,Static,DeclaredOnly') | % Name | sort -Unique
 ```
 
-To see what a game method calls, add it to `Targets` in `SosOnline/XrefProbe.cs` and start the game with `--sosonline-xref`. The call list is written to the log and the game quits.
+To see what a game method calls, add it to `Targets` in `SosOnline/XrefProbe.cs` and start the game with `--sosonline-xref`. The call list is written to the log and the game quits. `--sosonline-xref=TEXT` lists the game methods that call one whose name contains TEXT instead.
 
 Calls confirmed to exist in this build (signatures only; behaviour is what the spikes test):
 

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Every loopback test, one after another (about an hour), for a check before a release.
 # Usage: tests/sweep.sh [output folder]   (default: BepInEx/SosOnline/sweep in the game folder)
-# Writes <test>.txt (the script's output, how long it took, any errors in the logs) and each instance's log per test,
+# Writes <test>.txt (the script's output, how long it took, any errors in the logs) and each instance's log and state log per test,
 # and progress.txt. Close the game first: the tests start their own instances. Builds must not run meanwhile.
 cd "$(dirname "$0")/.." || exit 1
 REPO="$PWD"
 . tests/game-dir.sh; . tests/launch.sh; O="$GAME/BepInEx/SosOnline"
-OUT="${1:-$O/sweep}"; mkdir -p "$OUT"; rm -f "$OUT"/*.txt
+OUT="${1:-$O/sweep}"; mkdir -p "$OUT"; rm -f "$OUT"/*.txt "$OUT"/*-state-*.log
 SAVES="$LOCALAPPDATA/../LocalLow/Sabotage Studio/Sea of Stars"
 S="$(cygpath -m "$REPO/tests/scripts")"
 # Generated input scripts: --sosonline-script paths can't have spaces, and the game folder's has ("Sea of Stars").
@@ -23,13 +23,16 @@ keeplogs() {
     [ -f "$O/log-$p.txt" ] || continue
     grep -h "\[Error\|Exception\|over 80 characters\|too long for a button" "$O/log-$p.txt" | grep -v "During invoking native->managed" | head -5 | sed "s/^/[$p] /" >> "$OUT/$name.txt"
     cp "$O/log-$p.txt" "$OUT/$name-log-$p.txt"
+    # The states too, if this test wrote them: a difference that comes back rarely can't be looked into without them.
+    [ "$O/state-$p.log" -nt "$OUT/$name.start" ] && cp "$O/state-$p.log" "$OUT/$name-state-$p.log"
   done
+  rm -f "$OUT/$name.start"
 }
 # run NAME COMMAND...: a test script; its output, duration and errors.
 run() {
   local name=$1; shift
   clean
-  local start=$(date +%s)
+  local start=$(date +%s); touch "$OUT/$name.start"
   echo "### $name: $*" > "$OUT/$name.txt"
   "$@" >> "$OUT/$name.txt" 2>&1
   waitgames
@@ -41,7 +44,7 @@ run() {
 session() {
   local name=$1 secs=$2 hf=$3 gf=$4
   clean
-  echo "### $name" > "$OUT/$name.txt"
+  echo "### $name" > "$OUT/$name.txt"; touch "$OUT/$name.start"
   bash tests/session.sh 27100 "--sosonline-dropinanywhere --sosonline-play=0 --sosonline-seed=777 $hf" "$gf" 25 >> "$OUT/$name.txt" 2>&1
   sleep "$secs"; taskkill //F //IM SeaOfStars.exe >/dev/null 2>&1; sleep 3
   for p in 27100 27101; do
@@ -58,6 +61,7 @@ bash tests/display-prefs.sh save > /dev/null 2>&1
 # Battles split intermittently: several runs.
 for i in 1 2 3; do run battle-turns-$i env ENCOUNTER=650 QUIT=5000 bash tests/battle-turns.sh --sosonline-start=0a; done
 run level-up bash tests/level-up.sh
+run level-up-slow env GUESTFLAGS=--sosonline-slowcleanup=6 QUIT=5000 bash tests/level-up.sh
 run save-p1 env QUIT=1500 bash tests/save-sync.sh --sosonline-saveat=600
 run save-p2 env SAVER=guest QUIT=1500 bash tests/save-sync.sh --sosonline-saveat=600 --sosonline-saveby=1
 run resync env DIVERGE=1600 QUIT=9500 EXTRA="--sosonline-encounter=1500 --sosonline-bot --sosonline-lag=20 --sosonline-jitter=25" bash tests/resync.sh
@@ -78,6 +82,7 @@ run dropin-two-door env DOOR=3000 QUIT=4800 JOIN2_DELAY=5 HOSTFLAGS="--sosonline
 run stage1 bash tests/stage1.sh
 run menu-status bash tests/menu-status.sh
 run menu-stutter bash tests/menu-stutter.sh
+run takeover bash tests/takeover.sh
 
 # Leaving and ending: afterwards every PC should show "P1 ... [kb]" and the other characters with the party AI.
 session leave-guest 110 "--sosonline-script=$S/host-walk.txt" "--sosonline-pauseleave=1500"
