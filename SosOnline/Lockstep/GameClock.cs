@@ -363,11 +363,31 @@ internal static class GameClock
     {
         bool loading;
         try { loading = SosOnline.Game.GameBridge.LoadingLevel; } catch { loading = false; }
+        _replayWait = 0;
         if (!loading) { _loadStart = -1; _loadTimeFreed = false; return; }
         if (_loadStart < 0) _loadStart = frame;
         if (_loadTimeFreed || frame - _loadStart < LoadTimeLimit) return;
+        FreeLoadTime($"f{frame}: the level load from f{_loadStart}");
+    }
+
+    private static int _replayWait;
+
+    /// <summary>
+    /// The same limit for a joiner whose replay holds its first frame until the area has loaded (once per Unity frame):
+    /// no lockstep frame runs, so <see cref="WatchLoad"/> never counts and these loads kept the joiner on the loading
+    /// screen for good (findings §37). The replay waits at the usual 60 fps, so the limit is the same 10 s.
+    /// </summary>
+    public static void WatchReplayLoad()
+    {
+        if (_replayWait == 0) _loadTimeFreed = false; // a load left behind by the run this PC fell out of
+        if (++_replayWait != LoadTimeLimit) return;
+        FreeLoadTime("the replay's area load");
+    }
+
+    private static void FreeLoadTime(string load)
+    {
         _loadTimeFreed = true;
-        Plugin.Log.LogWarning($"[clock] f{frame}: the level load from f{_loadStart} hasn't ended; game time runs until its release");
+        Plugin.Log.LogWarning($"[clock] {load} hasn't ended; game time runs until its release");
         if (!_holding) return;
         ReleaseScale();
         if (!_aligning) try { UnityEngine.Time.captureDeltaTime = Step; } catch { }

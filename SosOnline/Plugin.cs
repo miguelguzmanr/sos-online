@@ -50,6 +50,7 @@ public sealed class Plugin : BasePlugin
             CombatTrace.Install(harmony);
             BattleTurns.Install(harmony);
             Game.VideoSync.Install(harmony);
+            MenuAnimations.Install(harmony);
             TeamTiming.Install(harmony);
             LevelUps.Install(harmony);
             PartySwaps.Install(harmony);

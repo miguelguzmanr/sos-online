@@ -31,6 +31,7 @@ internal sealed class LockstepGame : ILockstepGame
     {
         InputOverride.Active = false;
         GameClock.Stop();
+        MenuAnimations.Release();
     }
 
     public InputSnapshot CaptureLocal(int slot, InputSnapshot previous) => InputCapture.Capture(GameBridge.PlayerForSlot(slot), previous);
@@ -42,6 +43,7 @@ internal sealed class LockstepGame : ILockstepGame
     public void BeginFrame(int frame, int randomSeed)
     {
         GameClock.Tick(frame);
+        MenuAnimations.OnFrame();
         // Reseed every frame: whatever consumed UnityEngine.Random a variable number of times last frame
         // (async loading, visibility-driven effects) can't carry divergence into this one.
         DeterministicRandom.InternalSeeding = true;

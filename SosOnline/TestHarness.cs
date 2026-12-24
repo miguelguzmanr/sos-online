@@ -82,6 +82,11 @@ namespace SosOnline;
 ///   --sosonline-summonprobe[=N]   log each summon's slot list, reservations and assignments; N > 0 draws N extra
 ///                                 random values before each (to show whether the pick reads the shared generator)
 ///   --sosonline-npcmove=TEXT      every frame, NPCs whose name contains TEXT: exact position, animator state, visibility; also the camera and the party leader (TEXT@A-B: frames A to B only)
+///   --sosonline-place=F:I:X:Y:Z,…  on frame F, party member I (0 = the leader) stands at that position (every instance)
+///   --sosonline-breakpos=F:I:HOW[:N],…  on frame F (every instance), party member I's position, velocity or sprite becomes
+///                                 NaN (HOW: move, velocity or sprite), N frames in a row: the repair (BrokenPositions)
+///   --sosonline-hitch=F:MS,…      this PC stands still for MS milliseconds on frame F (a slow frame on one PC only)
+///   --sosonline-menuprobe=A-B     every frame from A to B: pause, and each open menu's animator (update mode, progress)
 ///   --sosonline-partyprobe=A-B    every frame from A to B, each party member: object, exact position, active; Unity frame and delta time
 ///   --sosonline-nopartyhold       party swaps end on each PC's own frame, as before findings §32 (to reproduce the split)
 ///   --sosonline-noresync          guest: report differences but never ask to re-sync (to see later ones, e.g. spawns)
@@ -1409,6 +1414,96 @@ internal static class TestHarness
         catch (Exception e) { Plugin.Log.LogWarning($"[npc] probe failed: {e.Message}"); }
     }
 
+    /// <summary>Faults put in before the state check runs on this frame.</summary>
+    public static void BeforeStateCheck(int frame)
+    {
+        if (Args.TryGetValue("hitch", out var hitches))
+            foreach (var entry in hitches.Split(','))
+            {
+                var t = entry.Split(':');
+                if (t.Length == 2 && int.TryParse(t[0], out int f) && f == frame && int.TryParse(t[1], out int ms)) System.Threading.Thread.Sleep(ms);
+            }
+        if (Args.TryGetValue("breakpos", out var breaks))
+            foreach (var entry in breaks.Split(','))
+            {
+                var t = entry.Split(':');
+                if (t.Length < 3 || !int.TryParse(t[0], out int f) || !int.TryParse(t[1], out int i)) continue;
+                int n = t.Length > 3 && int.TryParse(t[3], out int count) ? count : 1;
+                if (frame >= f && frame < f + n) BreakPosition(frame, i, t[2]);
+            }
+        MenuProbe(frame);
+    }
+
+    /// <summary>--sosonline-breakpos: one party member's position stops being a number, as in the playtest of 2026-12-20.</summary>
+    private static void BreakPosition(int frame, int index, string how)
+    {
+        try
+        {
+            var party = GameBridge.Party?.LeaderAndFollowers;
+            if (party == null || index >= party.Count || party[index] == null) { Plugin.Log.LogWarning($"[test] f{frame} breakpos: no party member {index}"); return; }
+            var c = party[index];
+            var nan = new Vector3(float.NaN, float.NaN, float.NaN);
+            var sprite = c.transform.Find("CharacterOffset/Character/Sprite");
+            if (how == "velocity") c.velocity = nan;
+            else if (how == "sprite") { sprite.localPosition = nan; sprite.localScale = nan; }
+            else c.transform.position = nan;
+            Plugin.Log.LogInfo($"[test] f{frame} breakpos {how}: {c.gameObject.name} at {c.transform.position}, sprite {sprite?.position} scale {sprite?.localScale}");
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[test] breakpos failed: {e.Message}"); }
+    }
+
+    /// <summary>--sosonline-menuprobe=A-B: diff two PCs' lines to find a menu that opens or closes on each PC's own time.</summary>
+    private static void MenuProbe(int frame)
+    {
+        if (!Args.TryGetValue("menuprobe", out var range)) return;
+        var r = range.Split('-');
+        if (r.Length != 2 || !int.TryParse(r[0], out int from) || !int.TryParse(r[1], out int to) || frame < from || frame > to) return;
+        try
+        {
+            var parts = new List<string>();
+            var screens = Manager<UIManager>.instance?.screensByType;
+            if (screens != null)
+                foreach (var kv in screens)
+                {
+                    var views = kv.Value;
+                    for (int v = 0; v < views.Count; v++)
+                    {
+                        var view = views[v];
+                        if (view == null || !view.gameObject.activeInHierarchy || view.animator == null) continue;
+                        var an = view.animator;
+                        var st = an.GetCurrentAnimatorStateInfo(0);
+                        if (an.updateMode == AnimatorUpdateMode.UnscaledTime)
+                            parts.Add($"{view.gameObject.name}{(view.closing ? " closing" : "")} {st.shortNameHash}:{st.normalizedTime:F4}/{st.length:F3}s");
+                    }
+                }
+            Plugin.Log.LogInfo($"[menuprobe] f{frame} {((Manager<PauseManager>.instance?.isPaused ?? false) ? "paused" : "running")} {string.Join(" | ", parts)}");
+        }
+        catch (Exception e) { Plugin.Log.LogWarning($"[menuprobe] failed: {e.Message}"); }
+    }
+
+    /// <summary>
+    /// --sosonline-place=F:I:X:Y:Z,…: on frame F (pass it to every instance) party member I (0 = the leader) is put at
+    /// that position, to reach a spot of a player's session without scripting the walk there.
+    /// </summary>
+    private static void Place(int frame)
+    {
+        foreach (var entry in Args["place"].Split(','))
+        {
+            var t = entry.Split(':');
+            if (t.Length != 5 || !int.TryParse(t[0], out int f) || f != frame) continue;
+            try
+            {
+                var party = GameBridge.Party?.LeaderAndFollowers;
+                int i = int.Parse(t[1]);
+                if (party == null || i >= party.Count || party[i] == null) { Plugin.Log.LogWarning($"[test] f{frame} place: no party member {i}"); continue; }
+                float N(string v) => float.Parse(v, CultureInfo.InvariantCulture);
+                party[i].transform.position = new Vector3(N(t[2]), N(t[3]), N(t[4]));
+                Plugin.Log.LogInfo($"[test] f{frame} place: {party[i].gameObject.name} at {t[2]},{t[3]},{t[4]}");
+            }
+            catch (Exception e) { Plugin.Log.LogWarning($"[test] place failed: {e.Message}"); }
+        }
+    }
+
     /// <summary>
     /// --sosonline-partyprobe=FROM-TO: every frame in that range, each party member's object, exact position, whether
     /// it is active, and Unity's own frame count and delta time (a catch-up runs several frames per Unity frame). Diff a
@@ -1547,6 +1642,7 @@ internal static class TestHarness
         if (At("campat", frame)) Camp(frame);
         if (At("totitle", frame)) ToTitle(frame);
         if (At("yeet", frame)) Yeet(frame);
+        if (Args.ContainsKey("place")) Place(frame);
         // Camping itself, past the story unlock the campfire checks (an early save only gets "The campfire feels cozy").
         if (At("campstart", frame)) CampForce(frame, true);
         if (At("campstop", frame)) CampForce(frame, false);

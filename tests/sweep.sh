@@ -61,6 +61,8 @@ run level-up bash tests/level-up.sh
 run save-p1 env QUIT=1500 bash tests/save-sync.sh --sosonline-saveat=600
 run save-p2 env SAVER=guest QUIT=1500 bash tests/save-sync.sh --sosonline-saveat=600 --sosonline-saveby=1
 run resync env DIVERGE=1600 QUIT=9500 EXTRA="--sosonline-encounter=1500 --sosonline-bot --sosonline-lag=20 --sosonline-jitter=25" bash tests/resync.sh
+# Rejoining by replay in an area whose load only ends once game time runs (findings §37).
+run resync-slowload env DIVERGE=1500 QUIT=5000 EXTRA="--sosonline-sandboxfile=$(cygpath -m "$REPO/tests/saves/midgame-necromancer/SOS_SaveSlot0.sos"),$(cygpath -m "$REPO/tests/saves/SOS_SaveDataIndex.sos")" bash tests/resync.sh
 run catchup-decisions bash tests/catchup-decisions.sh
 run rejoin-after-join bash tests/rejoin-after-join.sh
 for c in approval return endmidjoin postpone endmidreload; do run host-$c bash tests/host-joins.sh $c; done
@@ -75,6 +77,7 @@ run dropin-two bash tests/dropin-two.sh
 run dropin-two-door env DOOR=3000 QUIT=4800 JOIN2_DELAY=5 HOSTFLAGS="--sosonline-nocatchup --sosonline-joinmode=auto" JOINFLAGS=--sosonline-nocatchup bash tests/dropin-two.sh
 run stage1 bash tests/stage1.sh
 run menu-status bash tests/menu-status.sh
+run menu-stutter bash tests/menu-stutter.sh
 
 # Leaving and ending: afterwards every PC should show "P1 ... [kb]" and the other characters with the party AI.
 session leave-guest 110 "--sosonline-script=$S/host-walk.txt" "--sosonline-pauseleave=1500"

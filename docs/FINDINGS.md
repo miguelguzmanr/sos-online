@@ -38,6 +38,12 @@ What was found while building the mod: causes, fixes and measurements, numbered 
 - §29 Every walking NPC came out of a load release 1 cm apart: the stretched release frame gave each PC its own `deltaTime`; now every PC reads 1/60 s on it.
 - §30 The second friend to rejoin an area got the wrong character: a rejoin erased the player's earlier time in the session from a later replay; the engine now keeps every stretch.
 - §31 Cutscene videos ended a frame apart: they end on each PC's own playback; during co-op they end on the frame the clip's length is reached, counted in session frames.
+- §32 A party swap finished on each PC's own frame: the new characters load asynchronously; the swap's end now runs on a frame the host picks.
+- §33 A fast replay across the golem's throw let game time run while it waited: it now waits a frame earlier, with time held.
+- §34 Back on the title screen, co-op didn't end and Online closed itself: the mod's timers read a clock that steps back at each load; they now use the PC's own.
+- §35 Invisible characters: a character's position and sprite became NaN; the cause isn't known, so the mod now puts them back on the same frame on every PC and logs what the character was doing.
+- §36 Menus closed on each PC's own time: the game waits for their unscaled animations, which Unity runs on real frame times; they now move one step per lockstep frame.
+- §37 A join by replay never ended in areas whose load needs game time: the 600-frame limit of §26 counts lockstep frames, and none run while a replay loads its area; the held frames count now.
 
 ## 1. Window tiling: works, no change
 
@@ -895,3 +901,41 @@ Loopback tests didn't show it: they start a session right after the game boots a
 **Tested** (hidden, the same 60 s Menu): co-op ended at f5470, 20 frames after the release, on both PCs; `[quit]` says 2.7 min. 116 unit tests.
 
 **Open:** unscaled time and `realtimeSinceStartup` still step back at a release for the game itself. A game wait on real time started before a release (`WaitForSecondsRealtime`) lasts longer by the paused time. Keeping them monotonic needs a separate unscaled base in the release messages (every PC, a replaying joiner included, must read the same value): a protocol change.
+
+## 35. Valere and Zale became invisible (2026-12-23)
+
+**Seen** (playtest 2026-12-20, three players, v1.29.0): both sprites disappeared in Brisk and stayed away until the next area, the characters still played normally. Both used the Wind Bracelet beside the chest-game villager while P3 opened the Menu. Valere's position was NaN about 27 frames into the pause, Zale's just after, on the same frames on every PC. The characters' own positions recovered after about 5 s; the sprite below `CharacterOffset` stayed NaN until the area load.
+
+**Not reproduced** in 24 hidden runs (STATUS.md lists what they covered). Setting a character's `velocity` to NaN on purpose gives the same damage one frame later: position and `Sprite` both NaN. So something most likely made the velocity NaN; what did isn't known.
+
+**Fix (the symptom):** `Game/BrokenPositions.cs`. On every lockstep frame, before the state check, each party member's position and sprite matrix must be numbers. If not, the position goes back to the last good frame's, the parts below it to the copy made every 30 frames, and a NaN velocity to zero. It uses synced state and fixed frames only, so every PC repairs the same way on the same frame. Each break logs `[broken] f… ` with the parts, velocities, delta times, pause, every player's input and the party's states: **the line to look for after the next playtest.** The minute summary counts them.
+
+**Also:** Unity's error for each broken collider, every frame, made 47 MB of log and cost the guests the start of theirs. A game error repeated word for word is now logged 5 times, then on its 10th, 100th, 1,000th… copy (`RepeatedErrors`). BepInEx's own `LogOutput.log` isn't thinned.
+
+**Tested** (hidden, two PCs, `tests/menu-stutter.sh`, `--sosonline-breakpos`): position, velocity, sprite, and position on 8 frames in a row: each put back on the frame it was found, the same on both PCs, 0 snapshots differ.
+
+## 36. The Menu closed on each PC's own time (2026-12-23)
+
+**Seen** while looking for §35 (hidden, three players): one guest left P3's Menu later than the others, `pause differs` at f2100, out of sync at f2105. The same inputs stayed in sync the next time. Probably also the older one-frame differences after a menu (`three-player-menus.sh` at f2700, `stage1.sh` once).
+
+**Cause:** time is stopped while a menu is open, so the game's screens (`View`) animate in unscaled time, and the game goes on when the closing animation ends. Unity moves an `UnscaledTime` animator by its own real frame time; `GameClock` hooks the getters scripts read, not that. A slow frame on one PC, or a wait for the network, moved the animation further there. A catch-up replay, which runs faster than real time, moved it less per frame.
+
+**Reproduced** (two players, `--sosonline-hitch=F:MS`: slow frames on the guest only): after the first Menu the game went on at f820 on the host and f818 on the guest, which was out of sync at f825. `--sosonline-menuprobe` showed the animations apart from the first frame.
+
+**Fix:** `Lockstep/MenuAnimations.cs`. During lockstep these animators have speed 0 and get one 1/60 s step per lockstep frame (`Animator.Update`). An animation the game has just started shows its first pose for one frame, as in Unity, so menus close on the same frame as on v1.29.0 at a steady 60 fps (f820): still protocol 29.
+
+**The first version hung every join by replay** (found by `resync.sh` and `menu-status.sh` before it was committed): the joiner's engine holds its first frame while the area loads, so no lockstep frame moved the loading screen's fade, and the load waited for it forever. On a Unity frame without a lockstep frame, Unity moves the menus again (`AfterEngine`). Anything stepped per lockstep frame needs the same care.
+
+**Tested** (the same slow frames, four Menus): 0 of 496 frames differ, the game goes on at f820, f940, f1060 and f1180 on both PCs, 0 snapshots differ.
+
+**Open:** animators inside a screen (its sections, rows) still run on real time. Nothing known waits for them.
+
+## 37. A join by replay never ended where a load needs game time (2026-12-24)
+
+**Seen** in `tests/rejoin-paused.sh` (hidden, the `midgame-necromancer` fixture): the rejoining guest stayed on the loading screen, `[barrier] scene Empty loaded at f614: game time held until the release` and nothing after it.
+
+**Cause:** some loads only end once game time has run (§26: the Mines from the autosave, the area after Malkomud, this fixture). `GameClock.WatchLoad` lets time run after 600 lockstep frames, but a joiner's replay holds its first frame until the area has loaded, so no lockstep frame runs and the count never moved. v1.29.0 has the same code (not run on it).
+
+**Fix:** `GameClock.WatchReplayLoad`, called from `Session.HoldFrame` on every frame the replay waits: after 600 of them (10 s, the replay waits at 60 fps) time runs until the load ends. On the joiner's PC only; still protocol 29.
+
+**Tested** (hidden): `resync-slowload` (new in the sweep): the area loaded in 11.0 s, the guest rejoined by replay, 84 snapshots after it, 0 differ. One follower was 1.5 m off at the replay's entry and was put right in the first 5 checks. `rejoin-paused.sh` gets through too: its own scripted pause fires again during the replay, which then falls back to a reload, 20 snapshots after it, 0 differ.

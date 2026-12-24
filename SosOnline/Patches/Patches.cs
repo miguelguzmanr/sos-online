@@ -16,6 +16,7 @@ internal static class RewiredUpdatePatch
         if (!ActionTable.Ready) ActionTable.TryBuild();
         GameClock.OnFrame();
         Session.Instance.Engine.Tick();
+        MenuAnimations.AfterEngine();
     }
 }
 

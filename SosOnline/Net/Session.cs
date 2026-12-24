@@ -656,6 +656,7 @@ internal sealed partial class Session
         Phase = Phase.JoiningLobby;
         Status = $"Joining {label ?? "co-op"}…";
         if (_reconnectUntil < 0) Toast.Show(Status);
+        else Status = $"Lost connection to {_reconnectName ?? "the host"}. Reconnecting…";
     }
 
     public void JoinUdp(ushort hostPort)
@@ -884,6 +885,15 @@ internal sealed partial class Session
             int r = SteamApi.PollLobbyEntered(_pendingCall, out ulong lobby);
             if (r == 0) return;
             _pendingCall = 0;
+            if (r < 0 && _reconnectUntil >= 0)
+            {
+                // Reconnecting on its own, every 5 s for a minute: the player hears of it once, when it gives up.
+                string reconnecting = Status;
+                Reset();
+                Status = reconnecting;
+                Plugin.Log.LogInfo("[session] the lobby is full or closed; still trying");
+                return;
+            }
             if (r < 0) { SetError("Couldn't join. The game is full or closed."); Reset(); return; }
             LobbyId = lobby;
             HostId = SteamApi.LobbyOwner(lobby);
@@ -1563,6 +1573,7 @@ internal sealed partial class Session
         BattleTurns.Reset();
         TeamTiming.Reset();
         LevelUps.Reset();
+        BrokenPositions.Reset();
         _soloRestored = false;
         _soloLeavesPending = false;
         _desyncNotifiedFrame = -1;
@@ -1763,6 +1774,8 @@ internal sealed partial class Session
         BattleTurns.OnFrame(frame);
         TeamTiming.OnFrame(frame);
         VideoSync.OnFrame(frame);
+        TestHarness.BeforeStateCheck(frame);
+        BrokenPositions.OnFrame(frame); // before the state check, so it sees the repaired character
         if (_catchUp != null && frame == _catchUp.L) CatchUpEntry(frame);
         if (frame == _entryFrame)
         {
@@ -2111,6 +2124,7 @@ internal sealed partial class Session
         _reconnectUntil = -1;
         if (toast == null) return;
         Plugin.Log.LogInfo($"[session] {toast}");
+        Status = toast;
         Toast.Show(toast);
     }
 
@@ -2853,7 +2867,7 @@ internal sealed partial class Session
     /// </summary>
     private bool HoldFrame()
     {
-        if (_catchUp != null && !_catchUp.Held) return true;
+        if (_catchUp != null && !_catchUp.Held) { GameClock.WatchReplayLoad(); return true; }
         if (_catchUp != null && !_catchUp.Aligned)
         {
             // The session lined up the physics phase on frame L-1, which this run starts after: do it on this last

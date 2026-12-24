@@ -108,6 +108,7 @@ internal static class SessionLogs
         string pings = string.Join(", ", s.Peers.Select(p => $"P{p.slot + 1} {p.rtt:F0} ms"));
         return $"f{e.AppliedFrame} {(s.IsHost ? "host" : $"guest P{s.LocalSlot + 1}")}, {players}; ping {pings}; delay {e.Delay}; " +
                $"stall max {e.MaxStallMs:F0} ms; sync {s.Sync.Checks} checks, {s.Sync.Corrections} corrections, " +
+               (Game.BrokenPositions.Repairs > 0 ? $"{Game.BrokenPositions.Repairs} broken positions put back, " : "") +
                $"{(s.Sync.Desynced ? "OUT OF SYNC: " + s.Sync.LastDesyncReason : "in sync")}; level {Game.GameBridge.CurrentLevelId}";
     }
 
@@ -137,6 +138,7 @@ internal static class SessionLogs
     private sealed class Listener : ILogListener
     {
         private readonly StreamWriter _w;
+        private readonly RepeatedErrors _repeated = new();
         public Listener(string path) { _w = new StreamWriter(path, false) { AutoFlush = true }; }
 
         public LogLevel LogLevelFilter => LogLevel.All;
@@ -151,7 +153,15 @@ internal static class SessionLogs
             bool ours = e.Source?.SourceName == "Sea of Stars Online Co-op";
             // The game's own messages only when something went wrong (exceptions and errors; its warnings are noise).
             if (!ours && (e.Level & (LogLevel.Fatal | LogLevel.Error)) == 0) return;
-            try { Write($"[{e.Level}{(ours ? "" : ":" + e.Source?.SourceName)}] {e.Data}"); } catch { }
+            try
+            {
+                string text = e.Data?.ToString();
+                string note = "";
+                // The game can log from any thread.
+                if (!ours) lock (_repeated) if (!_repeated.Keep(text, out note)) return;
+                Write($"[{e.Level}{(ours ? "" : ":" + e.Source?.SourceName)}] {text}{note}");
+            }
+            catch { }
         }
 
         public void Dispose() => _w.Dispose();

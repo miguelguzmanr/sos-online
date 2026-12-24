@@ -135,6 +135,19 @@ internal sealed class InputSnapshot
         return s;
     }
 
+    /// <summary>The active actions, for the log: "MoveHorizontal 0.71, WindBracelet".</summary>
+    public string Describe()
+    {
+        var parts = new List<string>();
+        for (int i = 0; i < Bits.Length && i < ActionTable.Names.Length; i++)
+        {
+            if (Bits[i] == 0 && Axis[i] == 0 && AxisRaw[i] == 0) continue;
+            string axis = Axis[i] == 0 ? "" : " " + Dequantize(Axis[i]).ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+            parts.Add(ActionTable.Names[i] + axis);
+        }
+        return string.Join(", ", parts);
+    }
+
     public uint Checksum()
     {
         uint h = 2166136261;

@@ -46,7 +46,16 @@ internal static class CoopProbe
             try { character = cp.AssignedCharacter?.CharacterDefinitionId?.characterId ?? ""; } catch { }
             sb.Append($"P{i + 1}{(cp.Playing ? "" : " (not playing)")}{(character.Length > 0 ? " " + character : "")} [{Devices(player)}]  ");
         }
-        sb.Append("| ");
+        return sb.Append("| ").Append(States()).ToString();
+    }
+
+    /// <summary>Each party member's state ("VALERE=PlayerDefaultState*"; * = a player controls it).</summary>
+    public static string States()
+    {
+        var coop = GameBridge.Coop;
+        var party = GameBridge.Party?.LeaderAndFollowers;
+        if (coop == null || party == null) return "";
+        var sb = new StringBuilder();
         for (int i = 0; i < party.Count; i++)
         {
             if (party[i] == null) continue;
